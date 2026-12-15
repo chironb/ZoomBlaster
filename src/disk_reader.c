@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum { MAX_JAMS_PER_SECTOR = 2, MAX_JAMS_IN_A_ROW = 4, MAX_NO_SHOWS = 2, DRIVE_RESTART_MS = 15000 };
-enum { DATA_CHANNEL = 2, CODE_ID_MISMATCH = 11 };
+enum { DATA_CHANNEL = 2, CODE_ID_MISMATCH = 11, CODE_NO_SYNC = 3, DEAD_TRACK_PROBES = 3 };
 
 static void notice(zb_disk_reader *r, const char *text) { zb_log("%s", text); if (r->on_notice) r->on_notice(r, text); }
 
@@ -180,18 +180,28 @@ static int interleave_for(const zb_disk_reader *r, bool fast)
     return r->drive->adapter->is_ieee488 ? 11 : 10;
 }
 
+/* "No sync" means the drive found nothing at all on the track. Each sector of
+ * such a track costs about ten seconds, so after a few of them, and not one
+ * good sector, the rest get the same verdict until the next go at the disk. */
 static zb_result read_tracks(zb_disk_reader *r, bool *fast, bool only_bad)
 {
     for (int track = 1; track <= r->format->tracks; track++) {
         int sectors = zb_format_sectors(r->format, track), first = zb_format_block(r->format, track, 0), sector = 0;
         bool visited[64] = { false };
+        int no_sync = 0, others = 0;
         for (int count = 0; count < sectors; count++, sector = (sector + interleave_for(r, *fast)) % sectors) {
             zb_result result;
             while (visited[sector]) sector = (sector + 1) % sectors;
             visited[sector] = true;
-            if (only_bad && r->codes[first + sector] == ZB_SECTOR_OK) continue;
-            result = read_sector(r, track, sector, fast);
-            if (result != ZB_OK) return result;
+            if (only_bad && r->codes[first + sector] == ZB_SECTOR_OK) { others++; continue; }
+            if (no_sync >= DEAD_TRACK_PROBES && !others) {
+                if (no_sync++ == DEAD_TRACK_PROBES) zb_log("track %d: nothing found on it, skipping the rest", track);
+                r->codes[first + sector] = CODE_NO_SYNC;
+            } else {
+                result = read_sector(r, track, sector, fast);
+                if (result != ZB_OK) return result;
+                if (r->codes[first + sector] == CODE_NO_SYNC) no_sync++; else others++;
+            }
             if (r->on_sector) r->on_sector(r, track, sector, r->codes[first + sector]);
         }
     }
@@ -215,7 +225,7 @@ zb_result zb_read_disk(zb_disk_reader *r)
     memset(r->codes, ZB_SECTOR_UNREAD, (size_t)zb_format_blocks(r->format));
 
     result = prepare_drive(r, fast, true);
-    if (is_jam(result)) result = unstick(r, fast);
+    if (is_jam(result)) { zb_log("JAM while getting ready: %s", zb_result_text(result)); result = unstick(r, fast); }
     if (result == ZB_STUCK && fast) { fast = false; r->jams_in_a_row = 0; result = unstick(r, false); }
     if (result == ZB_OK) result = read_tracks(r, &fast, false);
 
@@ -229,7 +239,7 @@ zb_result zb_read_disk(zb_disk_reader *r)
         }
         if (result == ZB_OK && r->channel_open) { result = zb_drive_close(r->drive, DATA_CHANNEL); r->channel_open = false; }
         if (result == ZB_OK) result = prepare_drive(r, false, false);
-        if (is_jam(result)) result = unstick(r, false);
+        if (is_jam(result)) { zb_log("JAM while getting ready: %s", zb_result_text(result)); result = unstick(r, false); }
         if (result == ZB_OK) result = read_tracks(r, &fast, true);
     }
     /* Leave the drive idle. Trouble here does not spoil what was read. */

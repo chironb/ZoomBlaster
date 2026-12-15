@@ -52,7 +52,7 @@ static void run_command(drive_ieee *d)
         d->status_length = (size_t)count;
         for (int i = 0; i < count && i < 64; i++) {
             uint16_t at = (uint16_t)(address + i);
-            d->status[i] = at == 0xff40 ? (uint8_t)d->rom_magic : at == 0xff41 ? (uint8_t)(d->rom_magic >> 8) : 0xff;
+            d->status[i] = at == 0xfffe ? (uint8_t)d->rom_magic : at == 0xffff ? (uint8_t)(d->rom_magic >> 8) : 0xaa;
         }
         d->status_position = 0; d->status_is_memory = true;
     } else if (sscanf(text, "U1:%d %d %d %d", &a, &b, &c, &e) == 4 || sscanf(text, "U1 %d %d %d %d", &a, &b, &c, &e) == 4) {

@@ -173,7 +173,7 @@ static void show_sector(zb_disk_reader *reader, int track, int sector, int code)
     if (screen.live) { printf("\rTrack %3d  %s", track, screen.row); fflush(stdout); }
 }
 
-static void show_notice(zb_disk_reader *reader, const char *text) { (void)reader; if (screen.track && screen.live) putchar('\n'); else finish_row(); printf("  %s\n", text); fflush(stdout); }
+static void show_notice(zb_disk_reader *reader, const char *text) { (void)reader; finish_row(); printf("  %s\n", text); fflush(stdout); }
 
 static bool write_image(const char *filename, const zb_disk_reader *reader, bool with_map)
 {

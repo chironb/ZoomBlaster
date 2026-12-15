@@ -183,10 +183,20 @@ zb_result zb_drive_identify(zb_drive *drive)
     };
     int signature = read_memory_word(drive, 0xff40);
     if (signature < 0) return (zb_result)signature;
+    if (signature == 0xaaaa) {
+        /* Only filler there. Plain 1541s have that, but so do the 8050, 8250
+         * and SFD-1001, so look at the interrupt vector as well. */
+        int vector = read_memory_word(drive, 0xfffe);
+        if (vector < 0) return (zb_result)vector;
+        if (vector != 0xfe67) signature = vector;
+    }
     drive->rom_signature = (unsigned)signature;
     for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
         if (known[i].signature == drive->rom_signature) { drive->family = known[i].family; drive->model = known[i].model; }
     if (drive->rom_signature == 0x01ba && read_memory_word(drive, 0x8008) == 0x4446) drive->model = "CMD FD-2000 or FD-4000";
+    if (drive->adapter->is_ieee488 && (drive->family == ZB_FAMILY_1541 || drive->family == ZB_FAMILY_157X || drive->family == ZB_FAMILY_1581)) {
+        drive->family = ZB_FAMILY_UNKNOWN; drive->model = "unknown IEEE-488 drive";     /* those are serial drives */
+    }
     zb_log("device %d: signature %04x, %s", drive->device, drive->rom_signature, drive->model);
     return drive->adapter->needs_recovery ? ZB_TIMEOUT : ZB_OK;
 }

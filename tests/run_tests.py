@@ -92,6 +92,7 @@ def _(n):
     blocks = range(d64_block(20, 0), d64_block(21, 0))
     check(r, r.image()[:174848] == zeroed(d64, *blocks), "everything else is perfect")
     check(r, all(r.image()[174848 + b] in (2, 3) for b in blocks), "the track is marked")
+    check(r, float(r.text.split("simulator: ")[1].split()[0]) < 300, "do not spend minutes on a dead track")
 @test("1541 directory track unreadable", rom=True)
 def _(n):
     r = Run(n, ["read", "--retries", "0"], "a.d64", disk=D64, errors="18:0:5")
@@ -133,6 +134,10 @@ def _(n): r = Run(n, ["read", "--device", "9"], "a.d64", disk=D64); check(r, r.c
 # ---- IEEE-488 ----
 @test("SFD-1001 detect")
 def _(n): r = Run(n, ["detect"], drive="sfd1001"); check(r, r.code == 0 and "Device  8: SFD-1001" in r.text and r.text.count("Device") == 1, "find it, once")
+@test("SFD-1001 detect as device 11")
+def _(n): r = Run(n, ["detect"], drive="sfd1001", device=11); check(r, r.code == 0 and "Device 11: SFD-1001" in r.text, "find it")
+@test("8050 detect")
+def _(n): r = Run(n, ["detect"], drive="8050"); check(r, r.code == 0 and "Device  8: 8050" in r.text, "find it")
 @test("SFD-1001 read")
 def _(n): perfect(Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82), d82)
 @test("8050 read")

@@ -13,7 +13,7 @@ enum { IEEE_LINE_NDAC = 1, IEEE_LINE_NRFD = 2, IEEE_LINE_ATN = 4, IEEE_LINE_IFC 
 
 typedef struct drive_ieee {
     int device_number, drives, sides;
-    uint16_t rom_magic;
+    uint16_t rom_magic;            /* interrupt vector at $FFFE; $FF40 is filler, as on the real drives */
     const uint8_t *image[2];
     const uint8_t *errors[2];
     /* what the drive puts on the bus */
