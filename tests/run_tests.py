@@ -140,6 +140,13 @@ def _(n): r = Run(n, ["detect"], drive="sfd1001", device=11); check(r, r.code ==
 def _(n): r = Run(n, ["detect"], drive="8050"); check(r, r.code == 0 and "Device  8: 8050" in r.text, "find it")
 @test("SFD-1001 read")
 def _(n): perfect(Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82), d82)
+# With 190 ms no gap can work, and the shortest one is the best left.
+for delay in (5, 60, 90, 120, 190):
+    @test(f"SFD-1001 tunes itself, {delay} ms delay")
+    def _(n, delay=delay):
+        r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, job_ms=delay); perfect(r, d82)
+        seconds = float(r.text.split("simulator: ")[1].split()[0])
+        check(r, seconds < 4166 * 0.25 or delay == 190, "catch sectors in the same turn")
 @test("8050 read")
 def _(n): perfect(Run(n, ["read"], "a.d80", drive="8050", disk=D80), d80)
 @test("8250 second drive")

@@ -31,6 +31,8 @@ typedef struct drive_ieee {
     bool status_is_memory;
     uint8_t buffer[256];
     size_t buffer_position;
+    uint64_t job_delay_us;         /* time the DOS needs before it starts looking for a sector */
+    int last_track;
     uint64_t blocks_read, freeze_at_block;
 } drive_ieee;
 

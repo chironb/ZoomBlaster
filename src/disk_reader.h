@@ -22,6 +22,7 @@ struct zb_disk_reader {
     /* private */
     int jams_in_a_row;
     bool fast_running, channel_open;
+    int gap_ms;                          /* IEEE-488 drives: time between two sectors to aim for */
 };
 
 /* ZB_OK means the whole disk was visited; check `codes` for bad sectors. Bad

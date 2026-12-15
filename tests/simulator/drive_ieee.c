@@ -33,7 +33,13 @@ static void read_block(drive_ieee *d, int drive, int track, int sector)
     for (int t = 1; t < track; t++) block += sectors_on_track(t);
     block += sector;
     if (d->errors[drive]) error = d->errors[drive][block];
-    d->busy_until_us = d->now_us + (error == 1 ? 20000 : 400000);
+    if (error == 1) {
+        /* A turn takes 200 ms; wait until the sector comes round and has passed. */
+        uint64_t sector_us = 200000 / (uint64_t)sectors_on_track(track), ready = d->now_us + d->job_delay_us;
+        if (track != d->last_track) ready += 30000;
+        d->busy_until_us = ready + (200000 + (uint64_t)sector * sector_us - ready % 200000) % 200000 + sector_us;
+        d->last_track = track;
+    } else d->busy_until_us = d->now_us + 400000;
     if (error == 1 || error == 5) memcpy(d->buffer, d->image[drive] + 256 * (size_t)block, 256);
     d->buffer_position = 0;
     if (error == 1) set_status(d, 0, " OK", 0, 0);

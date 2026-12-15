@@ -172,12 +172,31 @@ static zb_result read_sector(zb_disk_reader *r, int track, int sector, bool *fas
 }
 
 /* How many sectors to skip ahead, so the next one is just coming round when
- * the last one has been sent. Measured on the simulated 1541, plus a little
- * margin: a sector that is just missed costs a whole turn of the disk. */
-static int interleave_for(const zb_disk_reader *r, bool fast)
+ * the last one has been sent. A sector that is just missed costs a whole turn
+ * of the disk. The serial drives' numbers were measured on the simulated 1541,
+ * plus a little margin. IEEE-488 drives are tuned while reading; see below. */
+enum { TURN_MS = 200, FIRST_GAP_MS = 104, LONGEST_GAP_MS = 185, GAP_TOO_SHORT_MS = 20, SMALLEST_GAP_MS = 40 };
+
+static int interleave_for(const zb_disk_reader *r, bool fast, int sectors)
 {
     if (fast) return 3;
-    return r->drive->adapter->is_ieee488 ? 11 : 10;
+    if (!r->drive->adapter->is_ieee488) return 10;
+    return (r->gap_ms * sectors + TURN_MS - 1) / TURN_MS;
+}
+
+/* Compares a track's time with what it should have been. If sectors were
+ * missed, the next track gets a gap that is one sector longer. A real SFD-1001
+ * was found to need more than 96 ms. */
+static void tune_gap(zb_disk_reader *r, int track, int sectors, int steps, uint64_t elapsed_ms)
+{
+    int average, expected = interleave_for(r, false, sectors) * TURN_MS / sectors;
+    if (steps < 8) return;
+    average = (int)(elapsed_ms / (uint64_t)steps);
+    if (average <= expected + GAP_TOO_SHORT_MS || r->gap_ms == SMALLEST_GAP_MS) return;
+    r->gap_ms = expected + TURN_MS / sectors + 1;
+    /* Too slow to catch any sector in the same turn: then shorter is better. */
+    if (r->gap_ms > LONGEST_GAP_MS) r->gap_ms = SMALLEST_GAP_MS;
+    zb_log("TUNING: track %d took %d ms per sector instead of %d; new gap %d ms", track, average, expected, r->gap_ms);
 }
 
 /* "No sync" means the drive found nothing at all on the track. Each sector of
@@ -188,8 +207,10 @@ static zb_result read_tracks(zb_disk_reader *r, bool *fast, bool only_bad)
     for (int track = 1; track <= r->format->tracks; track++) {
         int sectors = zb_format_sectors(r->format, track), first = zb_format_block(r->format, track, 0), sector = 0;
         bool visited[64] = { false };
-        int no_sync = 0, others = 0;
-        for (int count = 0; count < sectors; count++, sector = (sector + interleave_for(r, *fast)) % sectors) {
+        int no_sync = 0, others = 0, steps = 0, jams_before = r->jams;
+        uint64_t first_done = 0, last_done = 0;
+        int skip = interleave_for(r, *fast, sectors);
+        for (int count = 0; count < sectors; count++, sector = (sector + skip) % sectors) {
             zb_result result;
             while (visited[sector]) sector = (sector + 1) % sectors;
             visited[sector] = true;
@@ -201,9 +222,14 @@ static zb_result read_tracks(zb_disk_reader *r, bool *fast, bool only_bad)
                 result = read_sector(r, track, sector, fast);
                 if (result != ZB_OK) return result;
                 if (r->codes[first + sector] == CODE_NO_SYNC) no_sync++; else others++;
+                last_done = r->drive->adapter->transport->now_ms(r->drive->adapter->transport);
+                if (count == 0) first_done = last_done; else steps++;
+                if (r->codes[first + sector] != ZB_SECTOR_OK) steps = -1000;     /* says nothing about the gap */
             }
             if (r->on_sector) r->on_sector(r, track, sector, r->codes[first + sector]);
         }
+        if (!*fast && !only_bad && r->jams == jams_before && r->drive->adapter->is_ieee488)
+            tune_gap(r, track, sectors, steps, last_done - first_done);
     }
     return ZB_OK;
 }
@@ -220,7 +246,7 @@ zb_result zb_read_disk(zb_disk_reader *r)
     bool fast = r->allow_fast && r->drive->family == ZB_FAMILY_1541 && !r->drive->adapter->is_ieee488
                 && !strcmp(r->format->extension, "d64");
     zb_result result;
-    r->jams = r->jams_in_a_row = 0; r->fast_running = r->channel_open = false; r->used_fast = fast;
+    r->jams = r->jams_in_a_row = 0; r->fast_running = r->channel_open = false; r->used_fast = fast; r->gap_ms = FIRST_GAP_MS;
     memset(r->data, 0, 256 * (size_t)zb_format_blocks(r->format));
     memset(r->codes, ZB_SECTOR_UNREAD, (size_t)zb_format_blocks(r->format));
 

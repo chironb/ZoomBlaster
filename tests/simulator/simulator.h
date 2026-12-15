@@ -11,6 +11,7 @@
  *   ZB_SIM_DEVICE         device number, default 8
  *   ZB_SIM_FREEZE_MS      the drive locks up at this time, until it is reset
  *   ZB_SIM_FREEZE_BLOCK   IEEE-488 drives: lock up at the Nth block read
+ *   ZB_SIM_JOB_MS         IEEE-488 drives: delay before each read, default 20
  *   ZB_SIM_DEAD_MS        the drive dies for good at this time
  *   ZB_SIM_START_JAMMED   1: an earlier program was killed in mid-command
  *   ZB_SIM_CANCEL_MS      press Ctrl+C at this time
