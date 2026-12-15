@@ -1,0 +1,22 @@
+/* ZoomBlaster test simulator: a ZoomFloppy running its real firmware, wired to
+ * a simulated drive.
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * Settings come from the environment so the finished programs can be tested
+ * as they are:
+ *   ZB_SIM_DRIVE          1541 (default), sfd1001, 8050, 8250 or none
+ *   ZB_SIM_ROM            file with the 1541's 16 KB DOS ROM
+ *   ZB_SIM_DISK           disk image in the drive (ZB_SIM_DISK1: second drive)
+ *   ZB_SIM_ERRORS         list of track:sector:code, e.g. "17:3:5,20:1:4"
+ *   ZB_SIM_DEVICE         device number, default 8
+ *   ZB_SIM_FREEZE_MS      the drive locks up at this time, until it is reset
+ *   ZB_SIM_FREEZE_BLOCK   IEEE-488 drives: lock up at the Nth block read
+ *   ZB_SIM_DEAD_MS        the drive dies for good at this time
+ *   ZB_SIM_START_JAMMED   1: an earlier program was killed in mid-command
+ *   ZB_SIM_CANCEL_MS      press Ctrl+C at this time
+ *   ZB_SIM_UNPLUG_MS      pull the USB cable at this time
+ *   ZB_SIM_STATS          1: report simulated time and drive resets at the end
+ */
+#ifndef ZB_SIMULATOR_H
+#define ZB_SIMULATOR_H
+#endif

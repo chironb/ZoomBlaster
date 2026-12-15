@@ -1,0 +1,192 @@
+/* ZoomBlaster: talking to one drive in its own language, Commodore DOS.
+ * The table of ROM signatures comes from OpenCBM's detect.c.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "drive.h"
+#include "log.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { BUS_LISTEN = 0x20, BUS_TALK = 0x40, BUS_CHANNEL = 0x60, BUS_CLOSE = 0xe0, BUS_OPEN = 0xf0 };
+static const uint8_t UNLISTEN = 0x3f, UNTALK = 0x5f;
+
+void zb_drive_init(zb_drive *drive, zb_adapter *adapter, int device, int unit)
+{
+    memset(drive, 0, sizeof *drive);
+    drive->adapter = adapter; drive->device = device; drive->unit = unit; drive->model = "unknown drive";
+}
+
+static zb_result address(zb_drive *drive, int direction, int secondary, int timeout_ms)
+{
+    uint8_t message[2] = { (uint8_t)(direction | drive->device), (uint8_t)secondary };
+    int accepted = zb_bus_write(drive->adapter, true, direction == BUS_TALK, message, 2, timeout_ms);
+    if (accepted < 0) return (zb_result)accepted;
+    return accepted == 2 ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
+static zb_result release(zb_drive *drive, uint8_t goodbye)
+{
+    int accepted = zb_bus_write(drive->adapter, true, false, &goodbye, 1, ZB_PATIENCE_DISK_MS);
+    if (accepted < 0) return (zb_result)accepted;
+    return accepted == 1 ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
+static zb_result send_to(zb_drive *drive, int secondary, const uint8_t *data, int length)
+{
+    zb_result result = address(drive, BUS_LISTEN, secondary, ZB_PATIENCE_DISK_MS), farewell;
+    if (result != ZB_OK) return result;
+    if (length > 0) {
+        int accepted = zb_bus_write(drive->adapter, false, false, data, length, ZB_PATIENCE_DISK_MS);
+        if (accepted < 0) return (zb_result)accepted;
+        if (accepted != length) result = ZB_DRIVE_SILENT;
+    }
+    farewell = release(drive, UNLISTEN);
+    return result != ZB_OK ? result : farewell;
+}
+
+zb_result zb_drive_command(zb_drive *drive, const void *command, int length)
+{
+    return send_to(drive, BUS_CHANNEL | 15, command, length < 0 ? (int)strlen(command) : length);
+}
+
+zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
+{ return send_to(drive, BUS_OPEN | channel, (const uint8_t *)name, (int)strlen(name)); }
+
+zb_result zb_drive_close(zb_drive *drive, int channel)
+{
+    zb_result result = address(drive, BUS_LISTEN, BUS_CLOSE | channel, ZB_PATIENCE_SHORT_MS);
+    return result == ZB_OK ? release(drive, UNLISTEN) : result;
+}
+
+/* Reads up to `length` bytes; returns how many came. */
+static int receive_from(zb_drive *drive, int channel, uint8_t *data, int length, int timeout_ms)
+{
+    zb_result result = address(drive, BUS_TALK, BUS_CHANNEL | channel, timeout_ms);
+    int got;
+    if (result != ZB_OK) return result;
+    got = zb_bus_read(drive->adapter, data, length, timeout_ms);
+    if (got < 0) return got;
+    result = release(drive, UNTALK);
+    return result == ZB_OK ? got : (int)result;
+}
+
+int zb_drive_status(zb_drive *drive, int timeout_ms)
+{
+    zb_transport *transport = drive->adapter->transport;
+    uint64_t give_up = transport->now_ms(transport) + (uint64_t)timeout_ms;
+    int got;
+    drive->status_text[0] = 0;
+    do {
+        /* A busy IEEE-488 drive may answer with nothing at all for a while. */
+        got = receive_from(drive, 15, (uint8_t *)drive->status_text, (int)sizeof drive->status_text - 1, timeout_ms);
+        if (got < 0) return got;
+    } while (got == 0 && transport->now_ms(transport) < give_up);
+    if (got == 0) return ZB_DRIVE_SILENT;
+    drive->status_text[got] = 0;
+    while (got > 0 && (unsigned char)drive->status_text[got - 1] < 32) drive->status_text[--got] = 0;
+    if (got < 2 || !isdigit((unsigned char)drive->status_text[0]) || !isdigit((unsigned char)drive->status_text[1])) {
+        zb_log("that is not a status message");
+        return ZB_DRIVE_SILENT;
+    }
+    return atoi(drive->status_text);
+}
+
+zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length)
+{
+    int got = receive_from(drive, channel, data, length, ZB_PATIENCE_SHORT_MS);
+    if (got < 0) return (zb_result)got;
+    return got == length ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
+static int read_memory_byte(zb_drive *drive, unsigned where)
+{
+    uint8_t command[6] = { 'M', '-', 'R', (uint8_t)where, (uint8_t)(where >> 8), 1 }, value = 0;
+    zb_result result = zb_drive_command(drive, command, 6);
+    int got;
+    if (result != ZB_OK) return result;
+    got = receive_from(drive, 15, &value, 1, ZB_PATIENCE_SHORT_MS);
+    return got < 0 ? got : got == 1 ? value : ZB_DRIVE_SILENT;
+}
+
+static int read_memory_word(zb_drive *drive, unsigned where)
+{
+    int low = read_memory_byte(drive, where), high;
+    if (low < 0) return low;
+    high = read_memory_byte(drive, where + 1);
+    return high < 0 ? high : low | high << 8;
+}
+
+zb_result zb_drive_write_memory(zb_drive *drive, unsigned where, const uint8_t *data, int length)
+{
+    while (length > 0) {
+        uint8_t command[6 + 32] = { 'M', '-', 'W', (uint8_t)where, (uint8_t)(where >> 8), 0 };
+        int size = length < 32 ? length : 32;
+        zb_result result;
+        command[5] = (uint8_t)size;
+        memcpy(command + 6, data, (size_t)size);
+        result = zb_drive_command(drive, command, 6 + size);
+        if (result != ZB_OK) return result;
+        data += size; where += (unsigned)size; length -= size;
+    }
+    return ZB_OK;
+}
+
+bool zb_drive_is_present(zb_drive *drive, zb_result *result)
+{
+    bool present;
+    *result = address(drive, BUS_LISTEN, BUS_CHANNEL | 15, ZB_PATIENCE_SHORT_MS);
+    if (*result == ZB_DRIVE_SILENT) { *result = ZB_OK; return false; }
+    if (*result != ZB_OK) return false;
+    present = true;
+    if (drive->adapter->is_ieee488) {
+        /* Here the adapter claims success even if nobody is there. A drive
+         * that is listening holds one of the handshake lines, so look. */
+        int lines = zb_bus_poll(drive->adapter);
+        if (lines < 0) { *result = (zb_result)lines; return false; }
+        present = lines & (ZB_LINE_NDAC | ZB_LINE_NRFD);
+    }
+    *result = release(drive, UNLISTEN);
+    if (*result == ZB_DRIVE_SILENT) *result = ZB_OK;
+    return present && *result == ZB_OK;
+}
+
+zb_result zb_drive_wait_until_ready(zb_drive *drive, int timeout_ms)
+{
+    zb_transport *transport = drive->adapter->transport;
+    uint64_t give_up = transport->now_ms(transport) + (uint64_t)timeout_ms;
+    zb_result result;
+    for (;;) {
+        if (zb_drive_is_present(drive, &result)) {
+            int status = zb_drive_status(drive, ZB_PATIENCE_SHORT_MS);
+            if (status >= 0) return ZB_OK;
+            result = (zb_result)status;
+        }
+        if (result != ZB_OK && result != ZB_DRIVE_SILENT) return result;
+        if (transport->now_ms(transport) >= give_up) return ZB_DRIVE_SILENT;
+        transport->sleep_ms(transport, 200);
+        if (zb_cancel_requested) return ZB_CANCELLED;
+    }
+}
+
+zb_result zb_drive_identify(zb_drive *drive)
+{
+    static const struct { unsigned signature; zb_drive_family family; const char *model; } known[] = {
+        { 0xaaaa, ZB_FAMILY_1541, "1540 or 1541" }, { 0xf00f, ZB_FAMILY_1541, "1541-II" },
+        { 0xcd18, ZB_FAMILY_1541, "1541C" }, { 0x8085, ZB_FAMILY_1541, "1541 with JiffyDOS" },
+        { 0x10ca, ZB_FAMILY_1541, "1541 with DolphinDOS" }, { 0x6f10, ZB_FAMILY_1541, "1541 with SpeedDOS" },
+        { 0x2710, ZB_FAMILY_1541, "1541 with ProfessionalDOS" }, { 0xaeea, ZB_FAMILY_1541, "1541 with 64'er DOS" },
+        { 0x180d, ZB_FAMILY_1541, "1541 with Turbo Access" }, { 0x094c, ZB_FAMILY_1541, "1541 with Prologic DOS" },
+        { 0xfed7, ZB_FAMILY_157X, "1570" }, { 0x02ac, ZB_FAMILY_157X, "1571" }, { 0x01ba, ZB_FAMILY_1581, "1581" },
+        { 0xfeb6, ZB_FAMILY_2031, "2031" }, { 0x20f0, ZB_FAMILY_2040, "2040 (DOS 1)" }, { 0x32f0, ZB_FAMILY_2040, "3040 (DOS 1)" },
+        { 0xc320, ZB_FAMILY_4040, "4040" }, { 0x20f8, ZB_FAMILY_4040, "4040" }, { 0xf2e9, ZB_FAMILY_8050, "8050" },
+        { 0xc866, ZB_FAMILY_8250, "SFD-1001, 8250 or 8050 (DOS 2.7)" }, { 0xc611, ZB_FAMILY_8250, "SFD-1001, 8250 or 8050 (DOS 2.7)" },
+    };
+    int signature = read_memory_word(drive, 0xff40);
+    if (signature < 0) return (zb_result)signature;
+    drive->rom_signature = (unsigned)signature;
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (known[i].signature == drive->rom_signature) { drive->family = known[i].family; drive->model = known[i].model; }
+    if (drive->rom_signature == 0x01ba && read_memory_word(drive, 0x8008) == 0x4446) drive->model = "CMD FD-2000 or FD-4000";
+    zb_log("device %d: signature %04x, %s", drive->device, drive->rom_signature, drive->model);
+    return drive->adapter->needs_recovery ? ZB_TIMEOUT : ZB_OK;
+}

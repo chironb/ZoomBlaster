@@ -1,0 +1,44 @@
+/* ZoomBlaster test simulator: a Commodore 1541 running its real DOS ROM.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ZB_DRIVE1541_H
+#define ZB_DRIVE1541_H
+#include "cpu6502.h"
+#include <stdbool.h>
+#include <stddef.h>
+
+/* Bus wires. A set bit means "somebody is pulling this wire low". */
+enum { WIRE_DATA = 1, WIRE_CLOCK = 2, WIRE_ATN = 4, WIRE_RESET = 8 };
+
+typedef struct via6522 {
+    uint8_t port_b, port_a, direction_b, direction_a, control_aux, control_peripheral, flags, enabled;
+    uint16_t timer1_latch;
+    int32_t timer1, timer2;
+    bool timer1_armed, timer2_armed;
+} via6522;
+
+typedef struct drive1541 {
+    cpu6502 cpu;
+    uint8_t ram[2048], rom[16384];
+    via6522 serial_via, disk_via;
+    int device_number;
+    uint8_t host_wires;          /* wires pulled low by everyone else */
+    bool last_atn;
+    uint8_t *track_data[84];     /* GCR bytes, indexed by half track (2 = track 1) */
+    size_t track_length[84];
+    int half_track, last_stepper;
+    size_t head_position;
+    int byte_countdown;
+    uint8_t previous_byte, data_latch;
+    bool in_sync;
+    bool held_in_reset;
+    uint64_t resets;
+} drive1541;
+
+bool drive1541_load_rom(drive1541 *drive, const char *filename);
+void drive1541_power_on(drive1541 *drive, int device_number);
+/* error_codes may be NULL; otherwise one D64-style error byte per sector. */
+void drive1541_insert_disk(drive1541 *drive, const uint8_t *image, const uint8_t *error_codes);
+void drive1541_run_until(drive1541 *drive, uint64_t cycle);
+void drive1541_set_host_wires(drive1541 *drive, uint8_t wires);
+uint8_t drive1541_wires(const drive1541 *drive);
+#endif

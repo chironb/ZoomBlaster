@@ -1,0 +1,13 @@
+# Credits
+
+ZoomBlaster is by Chiron Bramberger, [Chiron-Studios](https://www.chiron-studios.com/).
+
+It stands on many years of work by other people.
+
+**The ZoomFloppy and its firmware (xum1541)** are by Nate Lawson, with Jim Brain (RETRO Innovations) who makes the ZoomFloppy. IEEE-488 support is by Thomas Winkler, and the fast serial code follows Till Harbaum's xu1541. ZoomBlaster talks to this firmware as it is. An unchanged copy of its source, version 8, is in `tests/firmware/original` for the tests only. License: GPL version 2 or later; see each file.
+
+**The fast reader for the 1541** is in `drivecode`, unchanged from OpenCBM. `turboread1541.a65` is by Joe Forster/STA. `s1.a65` is by Michael Klein. Their license is at the top of each file.
+
+**[OpenCBM](https://github.com/OpenCBM/OpenCBM)**, by Michael Klein, Spiro Trikaliotis, Wolfgang Moser and many others, showed how all of this is done. The table that recognizes drives comes from it.
+
+**[libusb](https://libusb.info/)** does the USB work. It is built into the Windows version. License: LGPL version 2.1 or later. To use another version of libusb, change it in `packaging/build-windows.sh` and build again.

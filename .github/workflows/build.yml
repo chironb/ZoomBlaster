@@ -1,0 +1,36 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libusb-1.0-0-dev autoconf automake libtool gcc-mingw-w64-x86-64
+      - name: Build and test with simulated drives
+        run: |
+          cmake -S . -B build
+          cmake --build build
+          python3 tests/run_tests.py build/image-simulated
+      - name: Build the Windows version
+        run: |
+          packaging/build-windows.sh
+          cd build-windows && zip -r "../ZoomBlaster-windows.zip" ZoomBlaster
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZoomBlaster-windows
+          path: ZoomBlaster-windows.zip
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ZoomBlaster-windows.zip --title "ZoomBlaster $GITHUB_REF_NAME" --generate-notes

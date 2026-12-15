@@ -1,0 +1,49 @@
+/* ZoomBlaster: talking to one drive in its own language, Commodore DOS.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ZB_DRIVE_H
+#define ZB_DRIVE_H
+#include "adapter.h"
+
+typedef enum zb_drive_family {
+    ZB_FAMILY_UNKNOWN,
+    ZB_FAMILY_1541,       /* 1540, 1541, 1541C, 1541-II and replacement ROMs */
+    ZB_FAMILY_157X,
+    ZB_FAMILY_1581,
+    ZB_FAMILY_2031,
+    ZB_FAMILY_2040,       /* 2040 and 3040 with DOS 1 */
+    ZB_FAMILY_4040,
+    ZB_FAMILY_8050,
+    ZB_FAMILY_8250        /* 8250 and SFD-1001; also 8050 with DOS 2.7 */
+} zb_drive_family;
+
+typedef struct zb_drive {
+    zb_adapter *adapter;
+    int device;                    /* 8 to 30: which box on the bus */
+    int unit;                      /* 0 or 1: which slot, in dual drives */
+    zb_drive_family family;
+    const char *model;
+    unsigned rom_signature;
+    char status_text[64];          /* what the drive said last */
+} zb_drive;
+
+/* How long a drive may reasonably take. A healthy 1541 was measured (in the
+ * simulator, with its real DOS) to say nothing for up to 21 seconds while it
+ * tries again and again to find one missing sector on track 35. */
+enum { ZB_PATIENCE_SHORT_MS = 5000, ZB_PATIENCE_DISK_MS = 30000 };
+
+void zb_drive_init(zb_drive *drive, zb_adapter *adapter, int device, int unit);
+bool zb_drive_is_present(zb_drive *drive, zb_result *result);
+zb_result zb_drive_identify(zb_drive *drive);
+
+/* Sends a command on channel 15. A length of -1 means "up to the zero byte". */
+zb_result zb_drive_command(zb_drive *drive, const void *command, int length);
+/* Reads the error channel: returns the DOS error number or a negative zb_result. */
+int zb_drive_status(zb_drive *drive, int timeout_ms);
+zb_result zb_drive_open(zb_drive *drive, int channel, const char *name);
+zb_result zb_drive_close(zb_drive *drive, int channel);
+zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length);
+zb_result zb_drive_write_memory(zb_drive *drive, unsigned address, const uint8_t *data, int length);
+
+/* Waits for a drive to come back after a reset. */
+zb_result zb_drive_wait_until_ready(zb_drive *drive, int timeout_ms);
+#endif

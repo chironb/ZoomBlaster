@@ -1,0 +1,39 @@
+/* ZoomBlaster test simulator: an IEEE-488 drive (8050, 8250 or SFD-1001).
+ * The bus wiring is simulated exactly; the DOS behind it is a small imitation
+ * that knows only the commands ZoomBlaster uses.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef ZB_DRIVE_IEEE_H
+#define ZB_DRIVE_IEEE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* A set bit means "pulled low". */
+enum { IEEE_LINE_NDAC = 1, IEEE_LINE_NRFD = 2, IEEE_LINE_ATN = 4, IEEE_LINE_IFC = 8, IEEE_LINE_DAV = 16, IEEE_LINE_EOI = 32 };
+
+typedef struct drive_ieee {
+    int device_number, drives, sides;
+    uint16_t rom_magic;
+    const uint8_t *image[2];
+    const uint8_t *errors[2];
+    /* what the drive puts on the bus */
+    uint8_t lines, data;
+    /* what it sees */
+    uint8_t host_lines, host_data;
+    uint64_t now_us, busy_until_us, next_step_us;
+    bool listening, talking, frozen;
+    int channel, accept_state, talk_state;
+    bool secondary_expected, opening;
+    uint8_t command[64], open_name[64];
+    size_t command_length, open_length;
+    uint8_t status[64];
+    size_t status_length, status_position;
+    bool status_is_memory;
+    uint8_t buffer[256];
+    size_t buffer_position;
+    uint64_t blocks_read, freeze_at_block;
+} drive_ieee;
+
+void drive_ieee_power_on(drive_ieee *drive);
+void drive_ieee_run(drive_ieee *drive, uint64_t now_us, uint8_t host_lines, uint8_t host_data);
+#endif

@@ -1,0 +1,84 @@
+# ZoomBlaster
+
+ZoomBlaster copies old Commodore disks to your PC, using a [ZoomFloppy](https://store.go4retro.com/zoomfloppy/).
+
+A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other side plugs into a Commodore disk drive.
+
+ZoomBlaster turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
+
+> **This is an early version.** So far it can only read disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+
+## What you need
+
+- A ZoomFloppy with its Windows driver. The driver comes with [OpenCBM](https://github.com/OpenCBM/OpenCBM). If OpenCBM works on your PC, you already have it.
+- A Commodore disk drive, switched on and connected.
+
+ZoomBlaster does not change your ZoomFloppy, your driver or OpenCBM. You can keep using them all.
+
+## How to use it
+
+Download the zip from the Releases page and extract it. Open a terminal in that folder.
+
+See which drives are connected:
+
+    .\image detect
+
+Read a disk in drive 8:
+
+    .\image read --device 8 mydisk.d64
+
+If the ZoomFloppy is stuck, free it without unplugging anything:
+
+    .\image reset
+
+See all the options:
+
+    .\image --help
+
+## Which file name to use
+
+The end of the file name tells ZoomBlaster what kind of disk it is.
+
+| Ending | Drive |
+|--------|-------|
+| `.d64` | 1541, 1541-II, 1571 (one side), 2031, 4040 |
+| `.d71` | 1571 (both sides) |
+| `.d81` | 1581 |
+| `.d80` | 8050 |
+| `.d82` | SFD-1001, 8250 |
+| `.d67` | 2040, 3040 |
+
+The 1541 uses fast reading. The other drives use standard speed for now, which is slower.
+
+## Using an SFD-1001 or another IEEE-488 drive
+
+Switch the drive on **first**, then plug in the ZoomFloppy's USB cable. The ZoomFloppy picks its port only once, at that moment.
+
+## If the drive stops answering
+
+ZoomBlaster resets the drive and carries on from the same sector. If that does not help, it stops by itself and keeps what it has read in a file ending in `.partial`. It also saves a `.log` file that shows what happened.
+
+## If some sectors are bad
+
+Bad sectors become zeros in the image file, and they are marked at the end of the file. ZoomBlaster lists them when it finishes.
+
+## Building it yourself
+
+On Linux, with CMake and libusb 1.0:
+
+    cmake -S . -B build
+    cmake --build build
+
+To make the Windows version on Linux, run `packaging/build-windows.sh`.
+
+The tests run the real ZoomFloppy firmware against simulated drives:
+
+    python3 tests/run_tests.py build/image-simulated --rom my-1541-rom.bin
+
+The 1541 tests need the drive's own 16 KB ROM. It belongs to Commodore, so it is not included. Without it, those tests are skipped.
+
+## License
+
+GPL version 2 or later. See [LICENSE](LICENSE), and [CREDITS.md](CREDITS.md) for the work ZoomBlaster builds on.
+
+ZoomBlaster is a separate project. It is not affiliated with OpenCBM or with the makers of the ZoomFloppy. Please do not send them questions about it.
