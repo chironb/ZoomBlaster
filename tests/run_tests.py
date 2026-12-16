@@ -532,6 +532,66 @@ def _(n):
     r = File(n, ["read", "--device", "11", "*", "--to", out], disk=prepared("sfd", True), **SFD); check(r, r.code == 1 and "already exists" in r.text and open(os.path.join(out, "TINY.prg")).read() == "precious", "skip")
     r = File(n, ["read", "--device", "11", "tiny", "--to", out, "--force"], disk=prepared("sfd", True), **SFD); check(r, r.code == 0 and open(os.path.join(out, "TINY.prg")).read() == "x", "unless forced")
 
+# ---- REL files ----
+def header(name, length, data): return b"C64File\0" + name.encode().ljust(17, b"\0") + bytes([length]) + data
+RECORDS = {length: generator.randbytes(count * length) for length, count in ((1, 600), (13, 100), (100, 77), (127, 400), (254, 3))}
+for length, data in RECORDS.items(): open(os.path.join(PC, f"data {length}.rel"), "wb").write(data)
+open(os.path.join(PC, "book.R00"), "wb").write(header("ADDRESS BOOK", 100, RECORDS[100]))
+open(os.path.join(PC, "shifted.P00"), "wb").write(header("\xc1 NAME", 0, b"\x01\x08hello").replace(b"\xc3\x81", b"\xc1"))
+def records_back(n, drive, device, disk, name, length, expected):
+    """Reads one REL file; after ours there may only be empty records."""
+    out = tempfile.mkdtemp(dir=folder); r = File(n, ["read", *device, name, "--to", out], disk=disk, **drive); check(r, r.code == 0 and f"records of {length} bytes" in r.text, "read it")
+    data = open(os.path.join(out, name.upper() + ".R00"), "rb").read(); rest = data[26 + len(expected):]
+    check(r, data[:26] == header(name.upper(), length, b"")[:26] and data[26:26 + len(expected)] == expected, "the contents")
+    check(r, len(rest) < 254 + length and all(b == (0 if i % length else 255) for i, b in enumerate(rest)), "nothing but empty records at the end")
+@both("REL write and read")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True)
+    for length, data in RECORDS.items():
+        r = File(n, ["write", *device, "--record-length", str(length), f"data {length}.rel"], disk=source, save=disk, **drive); check(r, r.code == 0 and "1 file on the disk matches" in r.text, "write")
+        records_back(n, drive, device, disk, f"data {length}", length, data)
+    r = File(n, ["write", *device, "book.R00", "shifted.P00"], disk=source, save=disk, **drive); check(r, r.code == 0 and "2 files on the disk match" in r.text, "write from .R00 and .P00")
+    records_back(n, drive, device, disk, "address book", 100, RECORDS[100])
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, '"ADDRESS BOOK"' in r.text and "REL" in r.text and "7 files" in r.text, "list")
+    r = File(n, ["delete", *device, "address book", "?name", "? name", "--force"], disk=disk, save=disk, **drive); check(r, "2 files deleted" in r.text, "delete")
+    intact(n, kind, drive, device, disk); r = File(n, ["list", *device], disk=disk, **drive); check(r, ("4047" if kind == "sfd" else "578") + " blocks free" in r.text, "all blocks free again")
+@both("REL replace")
+def _(kind, drive, device, n):
+    disk = after(n, kind)
+    r = File(n, ["write", *device, "--record-length", "100", "data 100.rel"], disk=prepared(kind, False), save=disk, **drive); check(r, r.code == 0, "write")
+    r = File(n, ["write", *device, "--record-length", "100", "--name", "data 100", "book.R00"], disk=disk, save=disk, **drive); check(r, r.code == 3 and "already on the disk" in r.text, "ask")
+    r = File(n, ["write", *device, "--record-length", "13", "--name", "data 100", "--force", "data 13.rel"], disk=disk, save=disk, **drive); check(r, r.code == 0, "replace")
+    records_back(n, drive, device, disk, "data 100", 13, RECORDS[13])
+@both("REL with a jam or Ctrl+C")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True); words = ["write", *device, "--record-length", "127", "data 127.rel"]
+    for when in (7000, 12000, 20000, 45000, 60000):
+        r = File(n, words, disk=source, save=disk, freeze_ms=when, **drive); check(r, r.code == 0 and "1 file on the disk matches" in r.text, f"recover from a jam at {when}"); records_back(n, drive, device, disk, "data 127", 127, RECORDS[127])
+        r = File(n, words, disk=source, save=disk, cancel_ms=when, **drive)
+        if r.code == 4 and "and checked" not in r.text and "but not checked" not in r.text:
+            check(r, "removed from the disk" in r.text, f"stop cleanly at {when}"); intact(n, kind, drive, device, disk)
+            r = File(n, ["list", *device], disk=disk, **drive); check(r, ("4047" if kind == "sfd" else "578") + " blocks free" in r.text, f"nothing left behind at {when}")
+@both("REL after a crash in the middle")
+def _(kind, drive, device, n):
+    disk = after(n, kind); path = os.path.join(folder, f"leftover{kind}.usr"); open(path, "wb").write(b"x" * 100)
+    r = File(n, ["write", *device, "--name", "zoomblaster temp", path], disk=prepared(kind, True), save=disk, **drive); check(r, r.code == 0, "prepare")
+    r = File(n, ["write", *device, "book.R00"], disk=disk, save=disk, **drive); check(r, r.code == 0 and "matches" in r.text, "write"); records_back(n, drive, device, disk, "address book", 100, RECORDS[100])
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, "TEMP" not in r.text and "6 files" in r.text, "no leftovers")
+@both("REL command line")
+def _(kind, drive, device, n):
+    r = File(n, ["write", *device, "data 13.rel"], disk=prepared(kind, False), **drive); check(r, r.code == 2 and "--record-length" in r.text, "ask for the length")
+    r = File(n, ["write", *device, "--record-length", "255", "data 13.rel"], disk=prepared(kind, False), **drive); check(r, r.code == 2, "length")
+    open(os.path.join(PC, f"fake{kind}.R00"), "wb").write(b"nonsense"); r = File(n, ["write", *device, f"fake{kind}.R00"], disk=prepared(kind, False), **drive); check(r, r.code == 2 and "heading is missing" in r.text, "heading")
+@test("file SFD: REL with the longest index")
+def _(n):
+    data = generator.randbytes(200000); path = os.path.join(folder, "long.rel"); open(path, "wb").write(data); disk = after(n, "sfd")
+    r = File(n, ["write", "--device", "11", "--record-length", "50", path], disk=prepared("sfd", False), save=disk, **SFD); check(r, r.code == 0 and "matches" in r.text, "write")
+    records_back(n, SFD, ["--device", "11"], disk, "long", 50, data)
+    image = open(disk, "rb").read(); sectors = lambda t: (29, 27, 25, 23)[((t - 1) % 77 >= 39) + ((t - 1) % 77 >= 53) + ((t - 1) % 77 >= 64)]
+    def sector(t, s): at = 256 * (sum(sectors(i) for i in range(1, t)) + s); return image[at:at + 256]
+    entry = sector(39, 1)[:32]; blocks = -(-200000 // 254); first = sector(entry[21], entry[22]); groups = [first[i:i + 2] for i in range(3, 255, 2) if first[i]]
+    check(r, entry[2] == 0x84 and entry[23] == 50 and entry[30] + 256 * entry[31] == blocks + 7 + 1 and first[2] == 254 and first[:2] == first[3:5] and len(groups) == 2, "the index of indexes")
+    sixth = sector(*sector(*groups[0])[14:16]); last = sector(*groups[1]); check(r, sixth[:2] == groups[1] and sixth[2] == 5 and last[2] == 0 and last[0] == 0 and last[1] == 15 + 2 * (blocks - 720), "the chain goes on from group to group")
 
 # ---- drive ----
 def Drive(n, arguments, **settings): return Run(n, arguments, tool=drive_program, **settings)

@@ -1,10 +1,12 @@
 /* ZoomBlaster: REL files.
  *
- * The drive's own DOS makes the file, with empty records and the index. That
- * part differs between drives. Then the contents go straight into the sectors
- * of the file, the same way as when a whole disk is written. Sending them record
- * by record would be much slower, and would depend on the DOS finding the right
- * place each time, which some versions are known to get wrong.
+ * The DOS of the drives is very slow at making REL files: a 1541 needs about 5
+ * minutes for 50 KB. So ZoomBlaster has the DOS write two ordinary files, which
+ * is fast: the records, and a small one of as many blocks as the index needs.
+ * That way the DOS still decides which blocks to use and keeps the map of free
+ * blocks. Then ZoomBlaster writes the index into the blocks of the small file,
+ * and changes the directory, so that both become one REL file. The result is
+ * the same as what the DOS would have made, as described in Commodore's source.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "relative.h"
 #include "log.h"
@@ -12,82 +14,31 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CHANNEL = 2, BLOCK = 254, SECTORS_PER_INDEX = 120, INDEXES_PER_GROUP = 6, SUPER_INDEX = 254, STATUS_NO_RECORD = 50 };
-/* The file grows a piece at a time. During each piece the drive does not answer. */
-enum { BLOCKS_PER_PIECE = 12, PATIENCE_PIECE_MS = 5 * 60 * 1000 };
+enum { BLOCK = 254, SECTORS_PER_INDEX = 120, INDEXES_PER_GROUP = 6, SUPER_INDEX = 254, MAX_GROUPS = 126 };
 
-bool zb_has_super_index(const zb_drive *drive) { return drive->family == ZB_FAMILY_8250 || drive->family == ZB_FAMILY_1581 || strstr(drive->greeting, "V2.7"); }
-
-int zb_relative_blocks(size_t size, bool super_index)
+int zb_has_super_index(zb_drive *drive)
 {
-    int blocks = zb_blocks_needed(size);
-    return blocks + (blocks + SECTORS_PER_INDEX - 1) / SECTORS_PER_INDEX + super_index;
+    int byte;
+    if (drive->family == ZB_FAMILY_1581) return 1;
+    if (!strstr(drive->greeting, "V2.7")) return 0;
+    /* DOS 2.7 has a switch for it: 0 is on. It is on in an 8250 and SFD-1001,
+     * and off in an 8050, unless somebody changed it. */
+    byte = zb_drive_read_memory_byte(drive, 0x43a4);
+    return byte < 0 ? byte : !byte;
 }
 
-bool zb_only_empty_records(const uint8_t *data, size_t size, int record_length)
+int zb_index_blocks(size_t size, bool super_index)
+{ return (zb_blocks_needed(size) + SECTORS_PER_INDEX - 1) / SECTORS_PER_INDEX + super_index; }
+
+/* The DOS always fills the last block with empty records, as many as fit. */
+size_t zb_relative_size(size_t size, int record_length)
 {
-    for (size_t i = 0; i < size; i++) if (data[i] != (i % (size_t)record_length ? 0 : 255)) return false;
-    return true;
+    size_t room = (size_t)zb_blocks_needed(size) * BLOCK;
+    return room - room % (size_t)record_length;
 }
 
-/* ---- making it ---- */
-/* Asks for a record that is not there yet and writes one byte to it. The DOS
- * then makes that record and all the ones before it. */
-static zb_result grow_to(zb_drive *drive, unsigned record)
-{
-    const uint8_t position[5] = { 'P', 96 + CHANNEL, (uint8_t)record, (uint8_t)(record >> 8), 1 }, filler = ' ';
-    zb_result result = zb_drive_command(drive, position, 5);
-    int status;
-    if (result != ZB_OK) return result;
-    status = zb_drive_status(drive, ZB_PATIENCE_DISK_MS);
-    if (status < 0) return (zb_result)status;
-    if (status >= 20 && status != STATUS_NO_RECORD) { zb_log("record %u: %s", record, drive->status_text); return ZB_DRIVE_ERROR; }
-    if (status < 20) return ZB_OK;                                  /* it is there already */
-    result = zb_drive_start_sending(drive, CHANNEL);
-    if (result == ZB_OK) result = zb_drive_send(drive, &filler, 1);
-    if (result == ZB_OK) result = zb_drive_end_sending(drive);
-    if (result != ZB_OK) return result;
-    status = zb_drive_status(drive, PATIENCE_PIECE_MS);
-    zb_log("record %u made: %s", record, drive->status_text);
-    return status < 0 ? (zb_result)status : status >= 20 ? ZB_DRIVE_ERROR : ZB_OK;
-}
-
-zb_result zb_make_relative(zb_disk_transfer *t, const zb_new_file *file, bool *made, zb_block_counter on_block, void *context)
-{
-    zb_drive *drive = t->drive;
-    unsigned length = (unsigned)file->record_length, records = (unsigned)((file->size + length - 1) / length), done = 0;
-    unsigned piece = BLOCKS_PER_PIECE * BLOCK / length;
-    uint8_t name[4 + ZB_NAME_LENGTH + 8];
-    char reason[sizeof drive->status_text];
-    int status, size = snprintf((char *)name, sizeof name, "%d:%s,L,", drive->unit, file->name);
-    zb_result result;
-    *made = false;
-    if (zb_cancel_requested) return ZB_CANCELLED;
-    name[size++] = (uint8_t)length;
-    if (length == 13) name[size++] = ',';               /* at the very end, a 13 would not count */
-    result = zb_drive_open_bytes(drive, CHANNEL, name, size);
-    if (result != ZB_OK) return result;
-    status = zb_drive_status(drive, ZB_PATIENCE_DISK_MS);
-    if (status < 0) return (zb_result)status;
-    if (status >= 20) { zb_log("open: %s", drive->status_text); return ZB_DRIVE_ERROR; }
-    *made = true;
-    do {
-        done = records - done > piece ? done + piece : records;
-        if (done) result = grow_to(drive, done);
-        if (result == ZB_OK && on_block) on_block(context, zb_blocks_needed(done * length) / 2);
-    } while (result == ZB_OK && done < records && !zb_cancel_requested);
-    if (drive->adapter->needs_recovery || (result != ZB_OK && result != ZB_DRIVE_ERROR)) return result;
-    memcpy(reason, drive->status_text, sizeof reason);
-    {
-        zb_result closed = zb_drive_close(drive, CHANNEL);
-        if (closed != ZB_OK) return closed;
-        status = zb_drive_status(drive, ZB_PATIENCE_DISK_MS);
-        if (status < 0) return (zb_result)status;
-        zb_log("closed: %s", drive->status_text);
-    }
-    if (result == ZB_DRIVE_ERROR) { memcpy(drive->status_text, reason, sizeof reason); return result; }
-    return status >= 20 ? ZB_DRIVE_ERROR : zb_cancel_requested ? ZB_CANCELLED : ZB_OK;
-}
+void zb_add_empty_records(uint8_t *data, size_t from, size_t to, int record_length)
+{ for (; from < to; from++) data[from] = from % (size_t)record_length ? 0 : 255; }
 
 /* ---- the index ---- */
 typedef struct index_list { uint8_t (*places)[2]; int count; } index_list;
@@ -120,7 +71,7 @@ static zb_result read_index(zb_disk_transfer *t, const zb_directory_entry *entry
     list->count = 0;
     if (result != ZB_OK || !index) return result;
     if (index[2] == SUPER_INDEX) super = index;
-    for (int group = 0; group < (super ? 126 : 1); group++) {
+    for (int group = 0; group < (super ? MAX_GROUPS : 1); group++) {
         if (super) { track = super[3 + 2 * group]; sector = super[4 + 2 * group]; }
         for (int number = 0; track && number < INDEXES_PER_GROUP; number++) {
             result = load(t, track, sector, &index, problem, problem_size);
@@ -140,14 +91,16 @@ static zb_result read_index(zb_disk_transfer *t, const zb_directory_entry *entry
     return ZB_OK;
 }
 
-zb_result zb_check_index(zb_disk_transfer *t, const zb_directory_entry *entry, char *problem, size_t problem_size)
+zb_result zb_check_index(zb_disk_transfer *t, const zb_directory_entry *entry, bool whole, char *problem, size_t problem_size)
 {
     index_list list = { calloc((size_t)zb_format_blocks(t->format) + 1, 2), 0 };
     int track = entry->track, sector = entry->sector;
     zb_result result = list.places ? ZB_OK : ZB_OUT_OF_MEMORY;
     problem[0] = 0;
     if (result == ZB_OK) result = read_index(t, entry, &list, problem, problem_size);
-    for (int i = 0; result == ZB_OK && !problem[0] && (i < list.count || track); i++) {
+    if (result == ZB_OK && !problem[0] && (!list.count || list.places[0][0] != track || list.places[0][1] != sector))
+        snprintf(problem, problem_size, "its index does not fit the file");
+    for (int i = 0; whole && result == ZB_OK && !problem[0] && (i < list.count || track); i++) {
         const uint8_t *data;
         if (i >= list.count || !track || list.places[i][0] != track || list.places[i][1] != sector) {
             snprintf(problem, problem_size, "its index does not fit the file, from block %d on", i + 1);
@@ -161,47 +114,95 @@ zb_result zb_check_index(zb_disk_transfer *t, const zb_directory_entry *entry, c
     return result;
 }
 
-/* ---- filling it ---- */
-typedef struct filling { zb_block_counter on_block; void *context; int blocks; } filling;
-
-static void count_written(void *context, int written)
+/* ---- making one ---- */
+/* Follows an ordinary file and collects its blocks. */
+static zb_result collect(zb_disk_transfer *t, const zb_directory_entry *entry, index_list *list, char *problem, size_t problem_size)
 {
-    const filling *f = context;
-    if (f->on_block) f->on_block(f->context, (f->blocks + written) / 2);
+    int track = entry->track, sector = entry->sector, room = zb_format_blocks(t->format);
+    list->count = 0;
+    while (track && list->count < room) {
+        const uint8_t *data;
+        zb_result result = load(t, track, sector, &data, problem, problem_size);
+        if (result != ZB_OK || !data) return result;
+        list->places[list->count][0] = (uint8_t)track; list->places[list->count++][1] = (uint8_t)sector;
+        track = data[0]; sector = data[1];
+    }
+    return ZB_OK;
 }
 
-zb_result zb_fill_relative(zb_disk_transfer *t, const zb_new_file *file, zb_block_counter on_block, void *context)
+/* Fills in the index, in the memory copy of the sectors. */
+static void build_index(zb_disk_transfer *t, const index_list *records, const index_list *index, bool super, int record_length)
+{
+    const uint8_t (*places)[2] = (const uint8_t (*)[2])index->places + super;
+    int count = index->count - super;
+    #define SECTOR(place) (t->data + 256 * (size_t)zb_format_block(t->format, (place)[0], (place)[1]))
+    for (int i = 0; i < index->count; i++) memset(SECTOR(index->places[i]), 0, 256);
+    if (super) {
+        uint8_t *data = SECTOR(index->places[0]);
+        data[0] = places[0][0]; data[1] = places[0][1]; data[2] = SUPER_INDEX;
+        for (int group = 0; group * INDEXES_PER_GROUP < count; group++) memcpy(data + 3 + 2 * group, places[group * INDEXES_PER_GROUP], 2);
+    }
+    for (int i = 0; i < count; i++) {
+        uint8_t *data = SECTOR(places[i]);
+        int first = i * SECTORS_PER_INDEX, here = records->count - first < SECTORS_PER_INDEX ? records->count - first : SECTORS_PER_INDEX;
+        int group = i - i % INDEXES_PER_GROUP;
+        if (i + 1 < count) memcpy(data, places[i + 1], 2);
+        else data[1] = (uint8_t)(15 + 2 * here);                /* the last byte in use */
+        data[2] = (uint8_t)(i % INDEXES_PER_GROUP); data[3] = (uint8_t)record_length;
+        for (int k = 0; k < INDEXES_PER_GROUP && group + k < count; k++) memcpy(data + 4 + 2 * k, places[group + k], 2);
+        for (int k = 0; k < here; k++) memcpy(data + 16 + 2 * k, records->places[first + k], 2);
+    }
+    #undef SECTOR
+}
+
+zb_result zb_join_relative(zb_disk_transfer *t, const zb_new_file *file, const char *index_name, bool super, bool *differs)
 {
     zb_directory *directory = malloc(sizeof *directory);
-    index_list list = { calloc((size_t)zb_format_blocks(t->format) + 1, 2), 0 };
-    int blocks = zb_blocks_needed(file->size);
-    filling progress = { on_block, context, blocks };
+    size_t room = (size_t)zb_format_blocks(t->format) + 1, size = 0;
+    index_list records = { calloc(room, 2), 0 }, index = { calloc(room, 2), 0 };
+    const zb_directory_entry *main_entry = NULL, *index_entry = NULL;
     char problem[160] = "";
-    zb_result result = directory && list.places ? zb_start_sectors(t) : ZB_OUT_OF_MEMORY;
+    uint8_t *data = NULL;
+    bool ready = directory && records.places && index.places, fast = t->allow_fast;
+    zb_result result = ready ? zb_start_sectors(t) : ZB_OUT_OF_MEMORY;
+    *differs = false;
     if (result == ZB_OK) result = zb_read_directory(t, directory);
     if (result == ZB_OK) {
-        const zb_directory_entry *entry = zb_find_entry(directory, (const uint8_t *)file->name, (int)strlen(file->name));
-        if (!entry || entry->type != ZB_TYPE_REL || entry->record_length != file->record_length) snprintf(problem, sizeof problem, "it is not in the directory as it should be");
-        else result = read_index(t, entry, &list, problem, sizeof problem);
+        main_entry = zb_find_entry(directory, (const uint8_t *)file->name, (int)strlen(file->name));
+        index_entry = zb_find_entry(directory, (const uint8_t *)index_name, (int)strlen(index_name));
+        if (!main_entry || !index_entry || !main_entry->closed || !index_entry->closed) snprintf(problem, sizeof problem, "the directory is not as it should be");
+        else result = zb_read_file(t, main_entry, &data, &size, problem, sizeof problem, NULL, NULL);
     }
-    if (result == ZB_OK && !problem[0] && list.count < blocks) snprintf(problem, sizeof problem, "it has only %d of %d blocks", list.count, blocks);
-    /* The last sector may have empty records after ours, which have to stay. */
-    if (result == ZB_OK && !problem[0]) result = zb_need_sector(t, list.places[blocks - 1][0], list.places[blocks - 1][1]);
-    if (directory && list.places) result = zb_end_sectors(t, result);
-    if (result == ZB_OK && !problem[0] && t->codes[zb_format_block(t->format, list.places[blocks - 1][0], list.places[blocks - 1][1])] != ZB_SECTOR_OK)
-        snprintf(problem, sizeof problem, "its last sector cannot be read");
-    if (result == ZB_OK && problem[0]) {
-        zb_log("the drive made \"%s\", but %s", file->name, problem);
-        snprintf(t->drive->status_text, sizeof t->drive->status_text, "%s, BUT THE FILE IS NOT RIGHT", "00, OK");
-        result = ZB_DRIVE_ERROR;
+    /* Everything has been read now, so this is the moment to compare it. */
+    if (result == ZB_OK && !problem[0] && (size != file->size - (file->size % BLOCK == 0) || memcmp(data, file->data, size))) snprintf(problem, sizeof problem, "the records are not right on the disk");
+    if (result == ZB_OK && !problem[0]) result = collect(t, main_entry, &records, problem, sizeof problem);
+    if (result == ZB_OK && !problem[0]) result = collect(t, index_entry, &index, problem, sizeof problem);
+    if (result == ZB_OK && !problem[0] && index.count != zb_index_blocks(file->size, super)) snprintf(problem, sizeof problem, "the index has %d blocks", index.count);
+    if (ready) result = zb_end_sectors(t, result);
+    free(data);
+    if (result == ZB_OK && problem[0]) { zb_log("\"%s\": %s", file->name, problem); *differs = true; }
+    else if (result == ZB_OK) {
+        uint8_t *line = t->data + 256 * (size_t)zb_format_block(t->format, main_entry->at_track, main_entry->at_sector) + main_entry->at_byte;
+        uint8_t *index_line = t->data + 256 * (size_t)zb_format_block(t->format, index_entry->at_track, index_entry->at_sector) + index_entry->at_byte;
+        int blocks = records.count + index.count;
+        build_index(t, &records, &index, super, file->record_length);
+        if (file->size % BLOCK == 0) {                          /* its last byte is still missing */
+            const uint8_t *last = records.places[records.count - 1];
+            uint8_t *sector = t->data + 256 * (size_t)zb_format_block(t->format, last[0], last[1]);
+            sector[1] = 255; sector[255] = file->data[file->size - 1];
+            memcpy(index.places[index.count++], last, 2);
+        }
+        result = zb_write_sectors(t, (const uint8_t (*)[2])index.places, index.count, NULL, NULL);
+        /* Only now that the index is there, the directory may point to it. */
+        line[2] = 0x80 | ZB_TYPE_REL; memcpy(line + 21, index.places[0], 2); line[23] = (uint8_t)file->record_length;
+        line[30] = (uint8_t)blocks; line[31] = (uint8_t)(blocks >> 8);
+        index_line[2] = 0;
+        t->allow_fast = false;
+        if (result == ZB_OK) result = zb_write_one_sector(t, main_entry->at_track, main_entry->at_sector);
+        if (result == ZB_OK && (main_entry->at_track != index_entry->at_track || main_entry->at_sector != index_entry->at_sector))
+            result = zb_write_one_sector(t, index_entry->at_track, index_entry->at_sector);
+        t->allow_fast = fast;
     }
-    for (int i = 0; result == ZB_OK && i < blocks; i++) {
-        uint8_t *data = t->data + 256 * (size_t)zb_format_block(t->format, list.places[i][0], list.places[i][1]);
-        size_t at = (size_t)i * BLOCK, size = file->size - at < BLOCK ? file->size - at : BLOCK;
-        if (i + 1 < blocks) { data[0] = list.places[i + 1][0]; data[1] = list.places[i + 1][1]; }
-        memcpy(data + 2, file->data + at, size);
-    }
-    if (result == ZB_OK) result = zb_write_sectors(t, (const uint8_t (*)[2])list.places, blocks, count_written, &progress);
-    free(list.places); free(directory);
+    free(records.places); free(index.places); free(directory);
     return result;
 }

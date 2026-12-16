@@ -21,7 +21,7 @@ void drive_ieee_power_on(drive_ieee *d)
     d->busy_until_us = d->now_us + 900000; d->job_done_us = 0;
     memset(d->memory, 0, 0xc000);
     for (int i = 0; i < 0x400; i++) d->memory[0x1000 + i] = 0xaa;
-    d->memory[0x1003] = 1; d->memory[0x10ac] = (uint8_t)d->sides; d->memory[0x10ea] = 1;
+    d->memory[0x1003] = 1; d->memory[0x10ac] = (uint8_t)d->sides; d->memory[0x10ea] = 1; d->memory[0x43a4] = d->sides == 2 ? 0 : 0xff;
     set_status(d, 73, d->rom_magic == 0xf2e9 ? "CBM DOS V2.5 8050" : "CBM DOS V2.7 8250", 0, 0);
 }
 
@@ -189,6 +189,15 @@ static int find_used(drive_ieee *d, int drive)
                 size_t block = (size_t)(data - d->image[drive]) / 256;
                 if (d->used[block]) break;
                 d->used[block] = true; t = data[0]; k = data[1];
+            }
+            if ((directory[at + 2] & 7) == 4 && directory[at + 21]) {       /* REL: the index, and the index of indexes */
+                const uint8_t *super = sector_at(d, drive, directory[at + 21], directory[at + 22]);
+                d->used[(super - d->image[drive]) / 256] = true;
+                for (int g = 3; g < 255 && super[g]; g += 2)
+                    for (t = super[g], k = super[g + 1]; t; ) {
+                        const uint8_t *index = sector_at(d, drive, t, k);
+                        d->used[(index - d->image[drive]) / 256] = true; t = index[0]; k = index[1];
+                    }
             }
         }
         if (!directory[0]) break;

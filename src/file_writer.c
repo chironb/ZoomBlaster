@@ -9,7 +9,7 @@
 #include <string.h>
 
 /* The fast writer counts on channel 1, and on the DOS calling it 1 as well. */
-enum { STANDARD_CHANNEL = 2, FAST_CHANNEL = 1, BLOCK = 254 };
+enum { STANDARD_CHANNEL = 2, FAST_CHANNEL = 1, BLOCK = 254, FILE_EXISTS = 63 };
 /* Deleting follows the file from sector to sector, which takes a while. */
 enum { PATIENCE_DELETE_MS = 5 * 60 * 1000 };
 
@@ -197,7 +197,7 @@ static zb_result write_once(zb_disk_transfer *t, sending *s, bool fast, bool *ma
 /* Takes a file away that was cut off. If the drive had closed it, the DOS can
  * delete it. If not, deleting would follow the file beyond its end and could
  * free sectors of other files; so then only its directory entry is cleared. */
-static zb_result remove_remains(zb_disk_transfer *t, const zb_new_file *file)
+static zb_result remove_remains(zb_disk_transfer *t, const char *name)
 {
     zb_directory *directory = malloc(sizeof *directory);
     zb_directory_entry *entry = NULL;
@@ -206,7 +206,7 @@ static zb_result remove_remains(zb_disk_transfer *t, const zb_new_file *file)
     zb_result result = directory ? zb_start_sectors(t) : ZB_OUT_OF_MEMORY;
     if (result == ZB_OK) result = zb_read_directory(t, directory);
     if (directory) result = zb_end_sectors(t, result);
-    if (result == ZB_OK && (entry = zb_find_entry(directory, (const uint8_t *)file->name, (int)strlen(file->name))) != NULL) {
+    if (result == ZB_OK && (entry = zb_find_entry(directory, (const uint8_t *)name, (int)strlen(name))) != NULL) {
         if (entry->closed) result = zb_delete_file(t->drive, entry->name, entry->name_length, &count);
         else {
             zb_log("clearing the directory entry of an unfinished file at %d/%d", entry->at_track, entry->at_sector);
@@ -222,16 +222,47 @@ static zb_result remove_remains(zb_disk_transfer *t, const zb_new_file *file)
             }
         }
     }
-    zb_log("removing what was left of \"%s\": %s", file->name, entry ? zb_result_text(result) : "nothing there");
+    zb_log("removing what was left of \"%s\": %s", name, entry ? zb_result_text(result) : "nothing there");
     free(directory);
     return result;
 }
 
-/* REL files are made empty first and filled afterwards. */
-static zb_result write_relative_once(zb_disk_transfer *t, const sending *s, bool *made)
+/* A REL file starts as two ordinary ones; see relative.c. */
+static const char index_name[] = "ZOOMBLASTER TEMP";
+
+static zb_result write_relative_once(zb_disk_transfer *t, const sending *whole, bool fast, bool *made)
 {
-    zb_result result = zb_make_relative(t, s->file, made, s->on_block, s->context);
-    return result == ZB_OK ? zb_fill_relative(t, s->file, s->on_block, s->context) : result;
+    static const uint8_t filler[254 * 40] = { 0 };            /* for all 4133 blocks of an SFD-1001 disk 36 are enough */
+    int super = zb_has_super_index(t->drive), status;
+    /* The last block is only half full: the DOS handles that best. */
+    zb_new_file index = { index_name, 'U', 0, filler, 0 };
+    sending second = { t->drive, 0, &index, NULL, NULL }, records = *whole;
+    zb_new_file shorter = *whole->file;
+    bool made_too = false, differs;
+    zb_result result;
+    char command[4];
+    if (super < 0) return (zb_result)super;
+    /* If the last block is completely full, the DOS reserves one block more than
+     * it uses. So leave out the last byte, and put it in when joining. */
+    if (shorter.size % BLOCK == 0) shorter.size--;
+    shorter.type = 'P'; shorter.record_length = 0;                       /* for now */
+    records.file = &shorter;
+    index.size = (size_t)zb_index_blocks(whole->file->size, super) * BLOCK - BLOCK / 2;
+    result = write_once(t, &records, fast, made);
+    if (result == ZB_OK && !zb_cancel_requested) result = write_once(t, &second, fast, &made_too);
+    if (result == ZB_DRIVE_ERROR && atoi(t->drive->status_text) == FILE_EXISTS) {
+        /* Left over from a time when the PC was switched off in the middle. */
+        result = remove_remains(t, index_name);
+        if (result == ZB_OK) result = write_once(t, &second, fast, &made_too);
+    }
+    if (result != ZB_OK || zb_cancel_requested) return result;
+    result = zb_join_relative(t, whole->file, index_name, super, &differs);
+    if (result != ZB_OK) return result;
+    if (differs) { strcpy(t->drive->status_text, "00, OK, BUT WHAT IT WROTE IS NOT RIGHT"); return ZB_DRIVE_ERROR; }
+    snprintf(command, sizeof command, "I%d", t->drive->unit);              /* forget the old directory */
+    result = zb_drive_command(t->drive, command, -1);
+    status = result == ZB_OK ? zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS) : (int)result;
+    return status < 0 ? (zb_result)status : ZB_OK;
 }
 
 static bool is_jam(zb_result result)
@@ -248,7 +279,7 @@ zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_c
     zb_cancel_postponed = true;
     for (int attempt = 0; attempt < 3; attempt++) {
         zb_result cleaned = ZB_OK;
-        result = file->record_length ? write_relative_once(t, &s, &made) : write_once(t, &s, fast, &made);
+        result = file->record_length ? write_relative_once(t, &s, fast, &made) : write_once(t, &s, fast, &made);
         if (result == ZB_OK && zb_cancel_requested) result = ZB_CANCELLED;
         if (result == ZB_OK) break;
         zb_log("writing \"%s\" ended: %s", file->name, zb_result_text(result));
@@ -259,7 +290,10 @@ zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_c
             cleaned = zb_adapter_recover(t->drive->adapter, "the drive stopped answering");
             if (cleaned == ZB_OK) cleaned = zb_drive_wait_until_ready(t->drive, 15000);
         }
-        if (cleaned == ZB_OK && made) cleaned = remove_remains(t, file);
+        if (cleaned == ZB_OK && made) {
+            cleaned = remove_remains(t, file->name);
+            if (cleaned == ZB_OK && file->record_length) cleaned = remove_remains(t, index_name);
+        }
         memcpy(t->drive->status_text, reason, sizeof reason);
         if (cleaned != ZB_OK || !is_jam(result)) {
             if (cleaned != ZB_OK && t->on_notice) t->on_notice(t, "What was written of this file could not be removed. Delete it before you use the disk.");

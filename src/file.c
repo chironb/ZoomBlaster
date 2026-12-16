@@ -404,7 +404,7 @@ static bool load_outgoing(outgoing *f)
     size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
     if (size > 4166 * 254L) { fprintf(stderr, "%s is too big for any Commodore disk.\n", f->path); fclose(file); return false; }
     f->size = size < 0 ? 0 : (size_t)size;
-    f->data = malloc(f->size + 256);                 /* and room to fill up the last record */
+    f->data = malloc(f->size + 600);                 /* and room to fill up the last record and block */
     if (size < 0 || !f->data || fseek(file, 0, SEEK_SET) || fread(f->data, 1, f->size, file) != f->size) { fprintf(stderr, "Cannot read %s\n", f->path); fclose(file); return false; }
     fclose(file);
     return true;
@@ -457,8 +457,14 @@ static bool prepare_outgoing(const options *o, outgoing *f)
             fprintf(stderr, "%s does not tell how long the records of this REL file are. Add --record-length\nwith a number from 1 to 254. The program that uses the file determines it.\n", f->path);
             return false;
         }
-        for (; f->size % (size_t)f->record_length; f->size++) f->data[f->size] = 0;
-        f->blocks = zb_relative_blocks(f->size, false);
+        {
+            size_t full;
+            while (f->size % (size_t)f->record_length) f->data[f->size++] = 0;
+            full = zb_relative_size(f->size, f->record_length);
+            zb_add_empty_records(f->data, f->size, full, f->record_length);
+            f->size = full;
+        }
+        f->blocks = zb_blocks_needed(f->size) + zb_index_blocks(f->size, false);
     } else f->record_length = 0;
     return true;
 }
@@ -502,12 +508,14 @@ static zb_result compare_files(session *s, const options *o, outgoing *files, in
         label_outgoing(&p, o, f, "Comparing");
         if (!entry || !entry->closed || entry->type != f->type) snprintf(problem, sizeof problem, "it is not in the directory as it should be");
         else if (f->type == ZB_TYPE_REL && entry->record_length != f->record_length) snprintf(problem, sizeof problem, "its records are %d bytes long", entry->record_length);
-        else result = zb_read_file(&s->transfer, entry, &data, &size, problem, sizeof problem, show_blocks, &p);
-        if (result == ZB_OK && !problem[0] && f->type == ZB_TYPE_REL) result = zb_check_index(&s->transfer, entry, problem, sizeof problem);
+        /* The records were compared before the index was made. */
+        else if (f->type == ZB_TYPE_REL) {
+            result = zb_check_index(&s->transfer, entry, false, problem, sizeof problem);
+            if (result == ZB_OK && !problem[0] && entry->blocks != f->blocks && entry->blocks != f->blocks + 1) snprintf(problem, sizeof problem, "it has %d blocks instead of %d", entry->blocks, f->blocks);
+        } else result = zb_read_file(&s->transfer, entry, &data, &size, problem, sizeof problem, show_blocks, &p);
         if (result == ZB_OK) {
             /* An empty file gets one byte from some versions of the DOS. */
-            f->good = f->type == ZB_TYPE_REL ? !problem[0] && size >= f->size && !memcmp(data ? data : f->data, f->data, f->size) && zb_only_empty_records(data + f->size, size - f->size, f->record_length)
-                    : !problem[0] && ((size == f->size && !memcmp(data ? data : f->data, f->data, size)) || (!f->size && size <= 1));
+            f->good = f->type == ZB_TYPE_REL ? !problem[0] : !problem[0] && ((size == f->size && !memcmp(data ? data : f->data, f->data, size)) || (!f->size && size <= 1));
             if (!f->good) ++*wrong;
             snprintf(text, sizeof text, "%s%s", f->good ? "matches" : "DOES NOT MATCH", "");
             if (problem[0]) snprintf(text, sizeof text, "DOES NOT MATCH: %.170s", problem);
@@ -532,7 +540,7 @@ static int check_disk(session *s, const options *o, outgoing *files, int count)
     if (s->directory.damaged) { fputs("Nothing was written, because this disk is damaged.\n", stderr); return EXIT_FAILED; }
     for (int i = 0; i < count; i++) {
         const zb_directory_entry *old = zb_find_entry(&s->directory, (const uint8_t *)files[i].name, (int)strlen(files[i].name));
-        needed += files[i].blocks + (files[i].type == ZB_TYPE_REL && zb_has_super_index(&s->drive));
+        needed += files[i].blocks + (files[i].type == ZB_TYPE_REL);       /* some drives need one more */
         if (!old) continue;
         freed += old->blocks;
         if (!o->common.force) { fprintf(stderr, "\"%s\" is already on the disk.\n", files[i].text); clashes++; }
