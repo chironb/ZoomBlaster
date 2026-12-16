@@ -15,6 +15,7 @@ int cbm_open(CBM_FILE, unsigned char, unsigned char, const void *, size_t); int 
 int cbm_raw_read(CBM_FILE, void *, size_t); int cbm_raw_write(CBM_FILE, const void *, size_t);
 int cbm_unlisten(CBM_FILE); int cbm_untalk(CBM_FILE); int cbm_get_eoi(CBM_FILE); int cbm_reset(CBM_FILE);
 
+_Bool simulator_light(void);
 static CBM_FILE drive;
 static unsigned char device;
 static int state;                       /* the KERNAL's ST: $40 last byte, $02 nothing came, $80 nobody there */
@@ -78,7 +79,9 @@ int main(int count, char **words)
             cbm_untalk(drive); command("B-P:2 0"); cbm_talk(drive, device, 2);
             do { uint8_t data = read_byte(); if (!(state & 2)) fputc(data, file); } while (!state);
             cbm_untalk(drive); cbm_close(drive, device, 2); fclose(file);
-        } else if (!strcmp(words[i], "reset")) cbm_reset(drive);
+        } else if (!strcmp(words[i], "light")) puts(simulator_light() ? "light on" : "light off");
+        else if (!strcmp(words[i], "talk")) { cbm_talk(drive, device, 15); read_byte(); }
+        else if (!strcmp(words[i], "reset")) cbm_reset(drive);
     }
     cbm_driver_close(drive);
     return 0;

@@ -607,6 +607,10 @@ def _(kind, drive, device, n):
 @both_vice("jam")
 def _(kind, drive, device, n):
     r = ViceRun(n, ["command", "I0", "load", "BIG GAME", "a", "reset", "load", "A_B", "b"], kind, disk=prepared(kind, True), freeze_ms=8000 if kind == "1541" else 3600); check(r, r.code == 0 and ("ERROR" in r.text or "NOT PRESENT" in r.text) and r.file("b") == CONTENT["a_b.prg"] and "JAM" in r.log(), "go on after it")
+@both_vice("light only while working")
+def _(kind, drive, device, n):
+    r = ViceRun(n, ["light", "command", "I0", "light", "load", "A_B", "a", "light", "reset", "light", "talk", "light", "status", "light"], kind, disk=prepared(kind, True))
+    check(r, r.code == 0 and [l for l in r.text.splitlines() if l.startswith("light")] == ["light off"] * 4 + ["light on", "light off"], "dark when idle")
 @test("vice: no drive, no ZoomFloppy")
 def _(n):
     r = ViceRun(n, ["load", "X", "a", "command", "I0"], "1541", drive="none"); check(r, r.code == 0 and r.text.count("DEVICE NOT PRESENT") == 2, "say so")
