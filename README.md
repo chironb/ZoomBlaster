@@ -140,6 +140,12 @@ A quick format only makes a new, empty directory. It does not check the disk, so
 
 When the drive is done, ZoomBlaster reads the new directory back to make sure it is really there.
 
+## Giving a disk another name
+
+This changes the name of the disk itself. Its files stay as they are:
+
+    .\image relabel --device 8 --name "NEW NAME"
+
 ## Which file name to use
 
 The end of the file name tells ZoomBlaster what kind of disk it is.

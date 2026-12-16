@@ -31,6 +31,8 @@ static const char help[] =
 "                                        ERASES EVERYTHING on the disk\n"
 "  image format --device 8 --name \"MY DISK\"\n"
 "                                        Format a disk. ERASES EVERYTHING on it\n"
+"  image relabel --device 8 --name \"NEW NAME\"\n"
+"                                        Give a disk another name. Keeps its files\n"
 "  image bus-test --device 8             Test the connection to a drive. Does not\n"
 "                                        touch the disk\n"
 "  image reset                           Free a stuck ZoomFloppy and reset the drives\n"
@@ -60,8 +62,10 @@ static const char help[] =
 "  --no-compare     Faster, but does not read the disk back to check it\n"
 "  --force          Do not ask before erasing\n"
 "\n"
-"Options for format:\n"
+"Options for format and relabel:\n"
 "  --name NAME      Name of the disk, up to 16 characters\n"
+"\n"
+"Options for format:\n"
 "  --id XX          Its ID, 2 characters. If you leave it out, one is made up\n"
 "  --quick          Takes seconds. Only empties a disk that was formatted before\n"
 "  --sides N        1571 only: 1 or 2 (the default)\n"
@@ -229,6 +233,67 @@ static int format_disk(zb_adapter *adapter, const options *o)
     return EXIT_PERFECT;
 }
 
+static void show_notice(zb_disk_transfer *reader, const char *text);
+
+/* ---- another name for a disk ---- */
+/* The DOS has no command for this. The name is in one sector, together with
+ * other things on some drives, so that sector is read, changed, written and
+ * read again. */
+static int relabel_disk(zb_adapter *adapter, const options *o)
+{
+    zb_disk_transfer transfer = { 0 };
+    zb_disk_title before, after;
+    zb_drive drive;
+    zb_result result;
+    char name[17];
+    int exit_code, blocks, name_at, id_at, block, track = 1;
+
+    zb_prepare_disk_text(o->name, name, sizeof name);            /* checked before, in main */
+    exit_code = zb_connect(adapter, &o->common, &drive);
+    if (exit_code >= 0) return exit_code;
+    printf("Device %d: %s\n", o->common.device, drive.model);
+    if (drive.family == ZB_FAMILY_UNKNOWN) { fputs("ZoomBlaster does not know where this kind of drive keeps the name of a disk.\n", stderr); return EXIT_FAILED; }
+    if (zb_drive_is_write_protected(&drive) == 1) return zb_explain_write_protected("Nothing was changed.");
+    result = zb_read_disk_title(&drive, &before, false);
+    if (result != ZB_OK) return zb_explain_stop(&drive, result, "Is there a formatted disk in it, with the door closed?");
+
+    transfer.drive = &drive; transfer.format = zb_format_usual_for(drive.family); transfer.retries = o->retries; transfer.on_notice = show_notice;
+    blocks = zb_format_blocks(transfer.format);
+    transfer.data = malloc((size_t)blocks * 256); transfer.codes = malloc((size_t)blocks);
+    exit_code = EXIT_FAILED;
+    if (!transfer.data || !transfer.codes) { fputs("Out of memory.\n", stderr); goto done; }
+    name_at = zb_format_title_offset(transfer.format, &id_at);
+    block = name_at / 256;
+    while (zb_format_block(transfer.format, track + 1, 0) <= block) track++;
+
+    result = zb_start_sectors(&transfer);
+    if (result == ZB_OK) result = zb_need_sector(&transfer, track, 0);
+    result = zb_end_sectors(&transfer, result);
+    if (result != ZB_OK) { exit_code = zb_explain_stop(&drive, result, "Is the disk still in it, with the door closed?"); goto done; }
+    if (block != zb_format_block(transfer.format, track, 0) || transfer.codes[block] != ZB_SECTOR_OK) { fputs("The sector with the disk's name cannot be read. Nothing was changed.\n", stderr); goto done; }
+
+    memset(transfer.data + name_at, 0xa0, 16);
+    memcpy(transfer.data + name_at, name, strlen(name));
+    zb_cancel_postponed = true;                                  /* this sector matters too much to stop halfway */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        result = zb_write_one_sector(&transfer, track, 0);
+        if (result != ZB_DRIVE_ERROR || transfer.write_protected) break;
+        zb_log("the sector with the name did not come out right; trying again");
+    }
+    zb_cancel_postponed = false;
+    if (transfer.write_protected) { zb_explain_write_protected("Nothing was changed."); goto done; }
+    if (result == ZB_OK) result = zb_read_disk_title(&drive, &after, false);
+    if (result != ZB_OK || strcmp(after.name, name) || strcmp(after.id, before.id)) {
+        fputs("The new name does not read back correctly. Copy the files to another disk while you can.\n", stderr);
+        goto done;
+    }
+    printf("The disk \"%s\" is now called \"%s\"\n", before.name, after.name);
+    exit_code = EXIT_PERFECT;
+done:
+    free(transfer.data); free(transfer.codes);
+    return exit_code;
+}
+
 /* ---- reading ---- */
 typedef struct display { char row[64]; int track; bool live; int bad; } display;
 static display screen;
@@ -247,7 +312,8 @@ static void show_sector(zb_disk_transfer *reader, int track, int sector, int cod
     if (screen.live) { printf("\rTrack %3d  %s", track, screen.row); fflush(stdout); }
 }
 
-static void show_notice(zb_disk_transfer *reader, const char *text) { (void)reader; finish_row(); printf("  %s\n", text); fflush(stdout); }
+static void show_notice(zb_disk_transfer *reader, const char *text)
+{ (void)reader; finish_row(); printf("  %s\n", text); fflush(stdout); }
 
 static bool write_image(const char *filename, const zb_disk_transfer *reader, bool with_map)
 {
@@ -454,6 +520,7 @@ static int do_work(zb_adapter *adapter, const void *work_options)
     if (!strcmp(o->common.verb, "read")) return read_disk(adapter, o);
     if (!strcmp(o->common.verb, "write")) return write_disk(adapter, o);
     if (!strcmp(o->common.verb, "format")) return format_disk(adapter, o);
+    if (!strcmp(o->common.verb, "relabel")) return relabel_disk(adapter, o);
     return bus_test(adapter, o);
 }
 
@@ -465,7 +532,7 @@ int main(int count, char **words)
     o.common.program = "image"; o.common.device = 8; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
-    if (strcmp(o.common.verb, "read") && strcmp(o.common.verb, "write") && strcmp(o.common.verb, "detect") && strcmp(o.common.verb, "reset") && strcmp(o.common.verb, "format") && strcmp(o.common.verb, "bus-test")) return zb_usage_error(&o.common, "Unknown command", o.common.verb);
+    if (strcmp(o.common.verb, "read") && strcmp(o.common.verb, "write") && strcmp(o.common.verb, "detect") && strcmp(o.common.verb, "reset") && strcmp(o.common.verb, "format") && strcmp(o.common.verb, "relabel") && strcmp(o.common.verb, "bus-test")) return zb_usage_error(&o.common, "Unknown command", o.common.verb);
     if (!strcmp(o.common.verb, "read") || !strcmp(o.common.verb, "write")) {
         bool writing = o.common.verb[0] == 'w';
         if (!o.filename) return zb_usage_error(&o.common, "Please give a file name, for example mydisk.d64", NULL);
@@ -475,7 +542,7 @@ int main(int count, char **words)
         if (!writing && !o.common.force && zb_file_exists(o.filename)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.filename); return EXIT_USAGE; }
     } else if (o.filename) return zb_usage_error(&o.common, "Not understood", o.filename);
 
-    if (!strcmp(o.common.verb, "format")) {
+    if (!strcmp(o.common.verb, "format") || !strcmp(o.common.verb, "relabel")) {
         char checked[17];
         const char *problem;
         if (!o.name) return zb_usage_error(&o.common, "Please give the disk a name, for example --name \"MY DISK\"", NULL);
@@ -488,6 +555,7 @@ int main(int count, char **words)
         return zb_usage_error(&o.common, "Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
 
     if (o.filename) snprintf(log_name, sizeof log_name, !strcmp(o.common.verb, "write") ? "%s.write.log" : "%s.log", o.filename);
+    else if (!strcmp(o.common.verb, "relabel")) snprintf(log_name, sizeof log_name, "image-relabel.log");
     else if (!strcmp(o.common.verb, "format")) snprintf(log_name, sizeof log_name, "image-format.log");
     return zb_run(&o.common, do_work, &o, log_name[0] ? log_name : NULL);
 }

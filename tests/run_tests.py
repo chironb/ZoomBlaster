@@ -444,6 +444,18 @@ def _(kind, drive, device, n):
     for words, text, code in ((["tiny", "notes"], "already on the disk", 3), (["*", "x"], "5 files fit", 3), (["nothing", "x"], "No file on the disk is called nothing", 1), (["tiny", "TINY"], "already is called", 0)):
         r = File(n, ["rename", *device, *words], disk=source, save=disk, **drive); check(r, r.code == code and text in r.text, text); intact(n, kind, drive, device, disk)
     r = File(n, ["rename", *device, "tiny", "x"], disk=source, protected=1, **drive); check(r, r.code == 3 and "Nothing was renamed" in r.text or "26" in r.text, "write protected")
+@both("relabel the disk")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True)
+    r = Run(n, ["relabel", *device, "--name", "Sixteen letters!"], disk=source, save=disk, **drive); check(r, r.code == 0 and 'The disk "TEST DISK" is now called "SIXTEEN LETTERS!"' in r.text, "relabel")
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, '"SIXTEEN LETTERS!" (ID AB)' in r.text and "5 files" in r.text and ("4047" if kind == "sfd" else "578") + " blocks free" in r.text, "only the name"); intact(n, kind, drive, device, disk)
+    r = Run(n, ["relabel", *device, "--name", "x"], disk=disk, save=disk, **drive); check(r, r.code == 0, "shorter")
+    r = File(n, ["write", *device, "--force", "notes.seq"], disk=disk, save=disk, **drive); check(r, r.code == 0 and 'to "X"' in r.text, "still writable"); intact(n, kind, drive, device, disk)
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, '"X" (ID AB)' in r.text, "the name stays")
+    r = Run(n, ["relabel", *device, "--name", "x"], disk=source, save=disk, freeze_ms=3500 if kind == "sfd" else 4500, **drive); check(r, r.code == 0 and "Resetting" in r.text, "survive a jam"); intact(n, kind, drive, device, disk)
+    r = Run(n, ["relabel", *device, "--name", "x"], disk=source, protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text, "write protected")
+    r = Run(n, ["relabel", *device, "--name", "x"], **drive); check(r, r.code == 3 and "Is there a formatted disk" in r.text, "no disk")
+    for words in (["relabel"], ["relabel", "--name", "a,b"], ["relabel", "--name", "x" * 17]): r = Run(n, words + device, disk=source, **drive); check(r, r.code == 2, "command line")
 @both("write protected")
 def _(kind, drive, device, n):
     r = File(n, ["write", *device, "tiny.prg"], disk=prepared(kind, False), protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text, "explain")
