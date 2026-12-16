@@ -625,7 +625,9 @@ def _(kind, drive, device, n):
     r = Drive(n, ["set-device", *device, "13"], disk=prepared(kind, True), **drive); check(r, r.code == 0 and "device 13 now" in r.text, "move")
 @both_drives("jam")
 def _(kind, drive, device, n):
-    r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 2100, **drive); check(r, r.code == 3 and "Stopped" in r.text and "drive-info.log" in r.text, "stop, do not hang")
+    r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 3300, **drive); check(r, r.code == 3 and "Stopped" in r.text and "drive-info.log" in r.text, "stop, do not hang")
+@test("drive SFD: jam while finding out which drive it is")
+def _(n): r = Drive(n, ["info"], drive="sfd1001", freeze_ms=1900); check(r, r.code == 0 and "Resetting it" in r.text and "Device 8: SFD-1001" in r.text, "recover")
 @test("drive 1541: validate finds a lost block", rom=True)
 def _(n):
     # At standard speed, the 1541 DOS takes one block too many for a file of exactly 60 x 254 bytes.
@@ -638,7 +640,7 @@ def _(n):
 @test("drive SFD: read memory one byte at a time")
 def _(n):
     for extra in ({}, {"one_byte": 1}):
-        path = os.path.join(folder, f"memory{len(extra)}.bin"); r = Drive(n, ["read-memory", "--device", "11", "--from", "FF00", "--length", "100", path], **SFD, **extra); check(r, r.code == 0 and open(path, "rb").read() == b"\xaa" * 254 + b"\x66\xc8", "exactly")
+        path = os.path.join(folder, f"memory{len(extra)}.bin"); r = Drive(n, ["read-memory", "--device", "11", "--from", "FF00", "--length", "100", path], **SFD, **extra); check(r, r.code == 0 and open(path, "rb").read() == b"\xaa" * 254 + b"\x11\xc6", "exactly")
 @test("drive: reset leaves no log")
 def _(n): r = Drive(n, ["reset"], **SFD); check(r, r.code == 0 and "The log is in" not in r.text, "quiet when all is well")
 @test("drive: command line")

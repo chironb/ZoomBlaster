@@ -14,6 +14,84 @@ It has three programs:
 
 > **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
 
+## What ZoomBlaster does that OpenCBM does not
+
+[OpenCBM](https://github.com/OpenCBM/OpenCBM) is the software that people normally use with a ZoomFloppy. ZoomBlaster was made because some things about it could be better. New features and improvements come first, then problems of OpenCBM that ZoomBlaster does not have.
+
+| | What | In ZoomBlaster | In OpenCBM |
+|---|---|---|---|
+| **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
+| **New** | REL files | Reads and writes them, with their record length and index | Does not know them |
+| **New** | When a drive stops answering | Resets it and carries on at the same sector | Start again yourself |
+| **New** | A stuck ZoomFloppy | `reset` frees it | Unplug it and plug it back in |
+| **New** | Checking | Reads back everything it writes and compares it. Writes it again if it is not right | Not while copying |
+| **New** | Before something is erased | Shows you the name of the disk and asks | Does not ask |
+| **New** | Ctrl+C | Stops cleanly. A half-written file is removed from the disk | Can leave the drive stuck |
+| **New** | Quick format | On every drive, in seconds | Only by sending the DOS command yourself |
+| **New** | Names | `rename` for files, `relabel` for disks | Only by sending the DOS command yourself, and not for disks |
+| **New** | Delete, validate, change the device number | Have their own commands, which check first if it is safe | Only by sending DOS commands yourself |
+| **New** | What the drive says | Explained in plain words | Shown as the drive sends it |
+| **New** | When something goes wrong | Keeps what it has in a `.partial` file, and saves a log by itself | |
+| **New** | Files that do not fit, or exist already | Noticed before anything is written | Noticed by the drive, while writing |
+| **New** | Testing the connection | `bus-test` finds out which bytes get lost, and when | |
+| **New** | In the emulator VICE | One file to copy, for VICE only. The ZoomFloppy's light goes out when VICE is done | Has to be installed |
+| **Fixed** | An 8050 is called an 8250 ([#131](https://github.com/OpenCBM/OpenCBM/issues/131)) | The drive is asked how many sides it uses | |
+| **Fixed** | A 1541 with an unusual ROM is not recognized ([#42](https://github.com/OpenCBM/OpenCBM/issues/42)) | Goes by the text in the ROM if it does not know the version | |
+| **Fixed** | Copying hangs for ever at a sector without a header ([#73](https://github.com/OpenCBM/OpenCBM/issues/73)) | Every wait has an end. The sector is marked as bad | |
+| **Fixed** | Image files with wrong data after an error ([#49](https://github.com/OpenCBM/OpenCBM/issues/49)) | Bad sectors are always filled with zeros, never with other data | |
+| **Fixed** | Error maps that leave out errors or hold wrong codes ([#46](https://github.com/OpenCBM/OpenCBM/issues/46), [#116](https://github.com/OpenCBM/OpenCBM/issues/116)) | Every sector gets its own, correct code | |
+| **Fixed** | Files of 1 or 2 bytes get extra bytes ([#48](https://github.com/OpenCBM/OpenCBM/issues/48)) | Files keep their exact length | |
+| **Fixed** | Empty files cannot be copied ([#104](https://github.com/OpenCBM/OpenCBM/issues/104)) | They can | |
+| **Fixed** | SEQ files cannot be read from an 8050 ([#107](https://github.com/OpenCBM/OpenCBM/issues/107)) | All types of files work the same way | |
+| **Fixed** | Some files in the directory cannot be read ([#93](https://github.com/OpenCBM/OpenCBM/issues/93)) | Files are found by their place in the directory, whatever their name | |
+| **Fixed** | No `*` and `?` in the names of files on the disk ([#64](https://github.com/OpenCBM/OpenCBM/issues/64)) | Work in all commands | |
+| **Fixed** | No way to choose drive 1 of a dual drive for a whole disk ([#130](https://github.com/OpenCBM/OpenCBM/issues/130)) | `--drive 1` | |
+
+The numbers are entries in OpenCBM's own list of problems. They were still open in December 2026.
+
+OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for the 1571 and 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
+
+## All commands
+
+Put `.\` in front of each command. Add `--device 9` and so on if your drive is not number 8.
+
+**`image`: whole disks**
+
+| Command | What it does | Good to know |
+|---|---|---|
+| `image detect` | Shows the drives that are connected, and exactly what they are | Needs no disk |
+| `image read mydisk.d64` | Copies a disk to an image file | `.d64`, `.d71`, `.d81`, `.d80`, `.d82` and `.d67` |
+| `image write mydisk.d64` | Copies an image file to a disk and checks it | Asks first. Formats a blank disk by itself. Up to 35 tracks for `.d64` |
+| `image format --name "MY DISK"` | Formats a disk | Asks first. `--quick` takes seconds |
+| `image relabel --name "NEW NAME"` | Gives a disk another name | Keeps the files |
+| `image bus-test` | Tests the connection | Does not touch the disk |
+| `image reset` | Frees a stuck ZoomFloppy and resets the drives | `--end-stuck` closes hung programs first |
+
+**`file`: single files**
+
+| Command | What it does | Good to know |
+|---|---|---|
+| `file list` | Shows what is on a disk | |
+| `file read "MY GAME"` | Copies files from the disk to your PC | PRG, SEQ, USR and REL. `*` and `?` work |
+| `file write mygame.prg` | Copies files from your PC to the disk and checks them | `.prg`, `.seq`, `.usr`, `.rel`, and `.P00`, `.S00`, `.U00`, `.R00` |
+| `file rename "OLD" "NEW"` | Gives a file another name | |
+| `file delete "MY GAME"` | Deletes files from the disk | Asks first. `*` and `?` work |
+| `file detect`, `file reset` | The same as with `image` | |
+
+**`drive`: the drive itself**
+
+| Command | What it does | Good to know |
+|---|---|---|
+| `drive info` | Shows exactly which drive it is, and which disk is in it | |
+| `drive status` | Shows what the drive last reported, and what that means | Try it when the light blinks |
+| `drive command "I0"` | Sends a DOS command and shows the answer | Asks first if it can change the disk |
+| `drive validate` | Makes a new map of the free blocks | Asks first. Not for GEOS disks |
+| `drive set-device 9` | Gives the drive another number | Until it is switched off |
+| `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
+| `drive detect`, `drive reset` | The same as with `image` | |
+
+**Which drives?** The 1541 and the SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1541-II, 1570, 1571, 1581, 2031, 2040, 3040 and 4040 should work, but nobody has tried them yet.
+
 ## What you need
 
 - A ZoomFloppy with its Windows driver. The driver comes with [OpenCBM](https://github.com/OpenCBM/OpenCBM). If OpenCBM works on your PC, you already have it.
@@ -83,8 +161,22 @@ Good to know:
 - A name on a Commodore disk can have up to 16 characters. Use `--name` to choose another one.
 - After writing, ZoomBlaster reads the file back and compares it with the one on your PC.
 - Files that already exist are never replaced, unless you add `--force`. On a disk, the old file is deleted before the new one is written.
-- GEOS files and REL files are special. Copy the whole disk with `image` to keep them complete. `file` can read REL files, but it cannot write them.
+- GEOS files are special. Copy the whole disk with `image` to keep them complete.
 - Shifted letters and graphics characters in names cannot be kept exactly. ZoomBlaster tells you when that happens.
+
+### REL files
+
+A REL file consists of records that all have the same length, like cards in a box. Programs such as databases use them. The length of the records is part of the file, but an ordinary file on your PC has no place for it.
+
+So ZoomBlaster saves a REL file with the ending `.R00`. Such a file also holds the record length and the exact name. VICE can use it too. To copy it to a disk again:
+
+    .\file write --device 8 "ADDRESS BOOK.R00"
+
+If you have a `.rel` file from somewhere else, you need to know the length of its records:
+
+    .\file write --device 8 --record-length 100 addresses.rel
+
+The last block of a REL file is always filled up with empty records. The drive does that too.
 
 ## Looking after the drive
 
@@ -92,7 +184,7 @@ Show what the drive last reported, and what that means. Try this when its light 
 
     .\drive status --device 8
 
-Show which drive it is, and which disk is in it:
+Show exactly which drive it is, and which disk is in it. If your drive has an "unknown version" of a ROM, please report the number that ZoomBlaster shows:
 
     .\drive info --device 8
 

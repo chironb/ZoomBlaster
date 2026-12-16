@@ -8,6 +8,8 @@ It stands on many years of work by other people.
 
 **The fast reader and writer for the 1541** are in `drivecode`, unchanged from OpenCBM. `turboread1541.a65` and `turbowrite1541.a65` are by Joe Forster/STA. `filewrite1541.a65` (in OpenCBM: `turbowrite1541.a65` of libcbmcopy) is also by Joe Forster/STA. `s1.a65` and `s1w.a65` are by Michael Klein. Their license is at the top of each file.
 
-**[OpenCBM](https://github.com/OpenCBM/OpenCBM)**, by Michael Klein, Spiro Trikaliotis, Wolfgang Moser and many others, showed how all of this is done. The table that recognizes drives comes from it.
+**[OpenCBM](https://github.com/OpenCBM/OpenCBM)**, by Michael Klein, Spiro Trikaliotis, Wolfgang Moser and many others, showed how all of this is done. The table that recognizes drives by their ROM signature started with the one from it.
 
 **[libusb](https://libusb.info/)** does the USB work. It is built into the Windows version. License: LGPL version 2.1 or later. To use another version of libusb, change it in `packaging/build-windows.sh` and build again.
+
+**Telling drives apart.** Where each ROM keeps its greeting text comes from Chiron Bramberger's research for [ChiCLI](https://github.com/chironb/ChiCLI). Commodore's own source code shows how the 8050, 8250 and SFD-1001 differ inside, and how REL files are built; Michael Steil and Steve Gray preserved it in [cbmsrc](https://github.com/mist64/cbmsrc). The checksums of the ROM chips come from [MAME](https://github.com/mamedev/mame), where Curt Coder described these drives.
