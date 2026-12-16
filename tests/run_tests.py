@@ -143,6 +143,10 @@ def _(n): r = Run(n, ["detect"], drive="sfd1001"); check(r, r.code == 0 and "Dev
 def _(n): r = Run(n, ["detect"], drive="sfd1001", device=11); check(r, r.code == 0 and "Device 11: SFD-1001" in r.text, "find it")
 @test("SFD-1001 detect, controller ROM not known")
 def _(n): r = Run(n, ["detect"], drive="sfd1001", odd_rom=1); check(r, r.code == 0 and "Device  8: SFD-1001\n" in r.text and "Disk controller ROM: an unknown version" in r.text, "find it")
+@test("SFD-1001 detect, controller does not come back")
+def _(n):
+    r = Run(n, ["detect"], drive="sfd1001", controller_crash=1); check(r, r.code == 0 and "Resetting it" in r.text and "Device  8: 8250 or SFD-1001\n" in r.text and "901887-01" in r.text, "do without it")
+    perfect(Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, controller_crash=1), d82)
 @test("8250 detect")
 def _(n): r = Run(n, ["detect"], drive="8250"); check(r, r.code == 0 and "Device  8: 8250\n" in r.text and "Two drives, uses both" in r.text and "901885-04" in r.text, "find it")
 @test("8250 detect, controller ROM not known")

@@ -19,7 +19,7 @@ typedef struct drive_ieee {
     size_t controller_rom_size;
     uint8_t memory[65536], controller_rom[2048], controller_page_0[512];
     cpu6502 cpu;
-    uint64_t job_done_us; uint8_t job_answer;
+    uint64_t job_done_us; uint8_t job_answer; bool controller_crashes;
     uint8_t *image[2];
     const uint8_t *errors[2];
     /* what the drive puts on the bus */

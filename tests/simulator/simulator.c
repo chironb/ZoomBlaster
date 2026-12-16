@@ -424,6 +424,7 @@ static void scene(void)
         ieee_drive.dos_checksums[1] = strcmp(kind, "8050") ? 0xde9b6132 : 0xc7532d90;
         ieee_drive.controller_rom_size = getenv("ZB_SIM_ODD_ROM") ? 0 : ieee_drive.drives == 1 ? 2048 : 1024;
         ieee_drive.controller_checksum = ieee_drive.drives == 1 ? 0xb51150de : 0xbab998c9;
+        ieee_drive.controller_crashes = getenv("ZB_SIM_CONTROLLER_CRASH") != NULL;
         drive_ieee_make_roms(&ieee_drive);
         ieee_drive.freeze_at_block = strtoull(setting("ZB_SIM_FREEZE_BLOCK", "0"), NULL, 10);
         size = ieee_drive.sides == 2 ? 1066496 : 533248;

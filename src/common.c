@@ -65,6 +65,17 @@ zb_result zb_show_details(zb_drive *drive, const char *indent)
     return result;
 }
 
+/* If the drive jams while it is being asked, reset it and ask once more. */
+static zb_result identify(zb_adapter *adapter, zb_drive *drive)
+{
+    zb_result result = zb_drive_identify(drive);
+    if (result == ZB_OK || result == ZB_CANCELLED || result == ZB_GONE) return result;
+    puts("The drive stopped answering. Resetting it.");
+    result = zb_adapter_recover(adapter, "the drive could not be identified");
+    if (result == ZB_OK) result = zb_drive_wait_until_ready(drive, 15000);
+    return result == ZB_OK ? zb_drive_identify(drive) : result;
+}
+
 static int detect(zb_adapter *adapter)
 {
     int found = 0;
@@ -74,7 +85,7 @@ static int detect(zb_adapter *adapter)
         zb_drive_init(&drive, adapter, device, 0);
         if (zb_drive_is_present(&drive, &result)) {
             found++;
-            result = zb_drive_identify(&drive);
+            result = identify(adapter, &drive);
             printf("Device %2d: %s", device, drive.model);
             if (result != ZB_OK) printf(" (%s)", zb_result_text(result));
             putchar('\n');
@@ -111,10 +122,10 @@ int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
         if (result == ZB_GONE || zb_adapter_recover(adapter, "the drive did not answer at first") != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return EXIT_FAILED; }
     }
     result = zb_drive_wait_until_ready(drive, 15000);
-    if (result == ZB_OK) result = zb_drive_identify(drive);
-    if (result != ZB_OK && result != ZB_CANCELLED && result != ZB_GONE) {
+    if (result == ZB_OK) result = identify(adapter, drive);
+    else if (result != ZB_CANCELLED && result != ZB_GONE) {
         puts("The drive stopped answering. Resetting it.");
-        result = zb_adapter_recover(adapter, "the drive could not be identified");
+        result = zb_adapter_recover(adapter, "the drive did not answer");
         if (result == ZB_OK) result = zb_drive_wait_until_ready(drive, 15000);
         if (result == ZB_OK) result = zb_drive_identify(drive);
     }

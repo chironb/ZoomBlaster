@@ -156,6 +156,9 @@ static int do_job(zb_drive *drive, uint8_t job, int patience_ms)
     }
 }
 
+/* True after a controller did not come back from running the program. */
+static bool leave_controller_alone;
+
 static zb_result check_controller_rom(zb_drive *drive, int first_page, int pages, uint32_t *checksum)
 {
     uint8_t range[2] = { (uint8_t)first_page, (uint8_t)pages };
@@ -164,6 +167,12 @@ static zb_result check_controller_rom(zb_drive *drive, int first_page, int pages
     if (result != ZB_OK) return result;
     code = do_job(drive, JOB_RUN_PROGRAM, 3000);
     if (code < 0) return (zb_result)code;
+    if (!code) {
+        zb_log("the disk controller does not come back from the checksum program");
+        leave_controller_alone = true;
+        drive->adapter->needs_recovery = true;                  /* only a reset helps now */
+        return ZB_DRIVE_SILENT;
+    }
     if (code != 2) return ZB_DRIVE_ERROR;
     result = read_answer(drive, FIRST_BUFFER, checksum);
     zb_log("device %d: controller ROM from %02x00, %d pages: checksum %08x", drive->device, (unsigned)first_page, pages, *checksum);
@@ -345,7 +354,7 @@ zb_result zb_drive_identify(zb_drive *drive)
         else if (sides == 2) {
             drive->sides = 2;
             set_model(drive, ZB_FAMILY_8250, "8250 or SFD-1001");
-            result = look_at_controller(drive);
+            if (!leave_controller_alone) result = look_at_controller(drive);
             if (result != ZB_OK) return result;
             if (!strcmp(drive->model, "8250 or SFD-1001") && drive->units) set_model(drive, ZB_FAMILY_8250, drive->units == 1 ? "SFD-1001" : "8250");
         }

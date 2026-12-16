@@ -89,7 +89,8 @@ static uint64_t run_program(drive_ieee *d, bool controller, uint16_t from, uint1
 
 static void start_job(drive_ieee *d, uint8_t job)
 {
-    if (job == 0xd0) { d->job_done_us = d->now_us + run_program(d, true, 0x500, CONTROLLER_DONE); d->job_answer = d->cpu.a; d->memory[0x1003] = job; }
+    if (d->controller_crashes && job == 0xd0) { d->job_done_us = 0; d->memory[0x1003] = job; }
+    else if (job == 0xd0) { d->job_done_us = d->now_us + run_program(d, true, 0x500, CONTROLLER_DONE); d->job_answer = d->cpu.a; d->memory[0x1003] = job; }
     else if (job == 0xb1) { d->job_done_us = d->now_us + (d->drives == 1 ? 200 : 900000); d->job_answer = 3; }
 }
 
