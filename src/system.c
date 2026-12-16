@@ -28,6 +28,7 @@ static BOOL WINAPI on_console_event(DWORD event)
 
 void zb_system_catch_cancel(void) { SetConsoleCtrlHandler(on_console_event, TRUE); }
 void zb_system_finished(void) { finished = 1; }
+void zb_system_stay_awake(void) { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); }
 bool zb_system_is_screen(void) { return _isatty(_fileno(stdout)); }
 bool zb_system_can_ask(void) { return _isatty(_fileno(stdin)) && _isatty(_fileno(stdout)); }
 bool zb_system_replace_file(const char *from, const char *to) { return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0; }
@@ -73,6 +74,7 @@ void zb_system_catch_cancel(void)
     sigaction(SIGINT, &action, NULL); sigaction(SIGTERM, &action, NULL); sigaction(SIGHUP, &action, NULL);
 }
 void zb_system_finished(void) { }
+void zb_system_stay_awake(void) { }
 bool zb_system_is_screen(void) { return isatty(1); }
 bool zb_system_can_ask(void) { return getenv("ZB_TEST_ANSWERS") || (isatty(0) && isatty(1)); }
 bool zb_system_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ZoomBlaster VERSION 0.3.0 LANGUAGES C)
+project(ZoomBlaster VERSION 0.3.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
@@ -8,7 +8,7 @@ endif()
 add_compile_options(-Wall -Wextra)
 add_compile_definitions(ZOOMBLASTER_VERSION="${PROJECT_VERSION}")
 
-set(ZOOMBLASTER_SOURCES src/log.c src/adapter.c src/drive.c src/disk_format.c src/disk_transfer.c src/disk_formatter.c src/system.c src/image.c)
+set(ZOOMBLASTER_SOURCES src/log.c src/adapter.c src/drive.c src/disk_format.c src/disk_transfer.c src/disk_formatter.c src/bus_test.c src/system.c src/image.c)
 
 # ---- The program ----
 # Set LIBUSB_ROOT to a folder holding include/libusb-1.0 and lib/libusb-1.0.a to

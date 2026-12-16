@@ -49,8 +49,39 @@ zb_result zb_drive_command(zb_drive *drive, const void *command, int length)
     return send_to(drive, BUS_CHANNEL | 15, command, length < 0 ? (int)strlen(command) : length);
 }
 
-zb_result zb_drive_write_channel(zb_drive *drive, int channel, const uint8_t *data, int length)
-{ return send_to(drive, BUS_CHANNEL | channel, data, length); }
+int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, bool roundabout, int pause_ms)
+{
+    uint8_t message[257] = { 0 };
+    char command[16];
+    int length = roundabout ? 257 : 256, accepted;
+    zb_result result;
+    memcpy(message + (roundabout ? 1 : 0), data, 256);
+    snprintf(command, sizeof command, "B-P:%d %d", channel, roundabout ? 255 : 0);
+    result = zb_drive_command(drive, command, -1);
+    if (result == ZB_OK) result = address(drive, BUS_LISTEN, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
+    if (result != ZB_OK) return result;
+    if (pause_ms) drive->adapter->transport->sleep_ms(drive->adapter->transport, pause_ms);
+    accepted = zb_bus_write(drive->adapter, false, false, message, length, ZB_PATIENCE_DISK_MS);
+    if (accepted < 0) return accepted;
+    result = release(drive, UNLISTEN);
+    return result != ZB_OK ? (int)result : accepted == length;
+}
+
+zb_result zb_drive_fill_buffer(zb_drive *drive, int channel, const uint8_t *data)
+{
+    static const int pauses[] = { 0, 1, 3, 10 };
+    enum { PLAIN_TRIES = 12, ALL_TRIES = 18 };
+    for (int attempt = 0; attempt < (drive->adapter->is_ieee488 ? ALL_TRIES : 1); attempt++) {
+        int taken = zb_drive_offer_block(drive, channel, data, attempt >= PLAIN_TRIES, pauses[attempt % 4]);
+        if (taken < 0) return (zb_result)taken;
+        if (taken) {
+            if (attempt) zb_log("AGAIN: first byte %02x, the drive took the data at try %d", data[0], attempt + 1);
+            return ZB_OK;
+        }
+        if (zb_cancel_requested) return ZB_CANCELLED;
+    }
+    return ZB_DRIVE_SILENT;
+}
 
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
 { return send_to(drive, BUS_OPEN | channel, (const uint8_t *)name, (int)strlen(name)); }

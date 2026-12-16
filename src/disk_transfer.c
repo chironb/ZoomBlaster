@@ -104,9 +104,7 @@ static int standard_write_sector(zb_disk_transfer *r, int track, int sector, con
     char command[32];
     zb_result result;
     int status;
-    snprintf(command, sizeof command, "B-P:%d 0", DATA_CHANNEL);
-    result = zb_drive_command(r->drive, command, -1);
-    if (result == ZB_OK) result = zb_drive_write_channel(r->drive, DATA_CHANNEL, data, 256);
+    result = zb_drive_fill_buffer(r->drive, DATA_CHANNEL, data);
     snprintf(command, sizeof command, "U2:%d %d %d %d", DATA_CHANNEL, r->drive->unit, track, sector);
     if (result == ZB_OK) result = zb_drive_command(r->drive, command, -1);
     if (result != ZB_OK) return result;

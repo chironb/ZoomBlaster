@@ -1,5 +1,6 @@
 /* ZoomBlaster "image": whole disks to and from image files.
  * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "bus_test.h"
 #include "disk_formatter.h"
 #include "disk_transfer.h"
 #include "log.h"
@@ -33,6 +34,8 @@ static const char help[] =
 "                                        ERASES EVERYTHING on the disk\n"
 "  image format --device 8 --name \"MY DISK\"\n"
 "                                        Format a disk. ERASES EVERYTHING on it\n"
+"  image bus-test --device 8             Test the connection to a drive. Does not\n"
+"                                        touch the disk\n"
 "  image reset                           Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
 "The end of the file name picks the kind of disk:\n"
@@ -176,6 +179,22 @@ static int detect(zb_adapter *adapter)
     puts("No drives found.");
     no_drives_hint(adapter);
     return EXIT_FAILED;
+}
+
+static int connect(zb_adapter *adapter, const options *o, zb_drive *drive);
+
+static int bus_test(zb_adapter *adapter, const options *o)
+{
+    zb_drive drive;
+    zb_result result;
+    bool all_good;
+    int exit_code = connect(adapter, o, &drive);
+    if (exit_code >= 0) return exit_code;
+    printf("Device %d: %s\nTesting the connection. This takes a few minutes. The disk is not touched.\n", o->device, drive.model);
+    result = zb_bus_test(&drive, &all_good);
+    if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
+    puts(all_good ? "\nGood: everything arrives in the end." : "\nNOT GOOD: some data does not arrive. Please keep the log.");
+    return all_good ? EXIT_PERFECT : EXIT_FAILED;
 }
 
 static int reset(zb_adapter *adapter)
@@ -588,7 +607,7 @@ static int run(const options *o)
     if (result != ZB_OK) { explain_open_failure(result); exit_code = EXIT_FAILED; }
     else {
         if (adapter.was_interrupted) puts("An earlier program left the ZoomFloppy stuck. Freed it.");
-        exit_code = !strcmp(o->verb, "read") ? read_disk(&adapter, o) : !strcmp(o->verb, "write") ? write_disk(&adapter, o) : !strcmp(o->verb, "format") ? format_disk(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter) : detect(&adapter);
+        exit_code = !strcmp(o->verb, "read") ? read_disk(&adapter, o) : !strcmp(o->verb, "write") ? write_disk(&adapter, o) : !strcmp(o->verb, "format") ? format_disk(&adapter, o) : !strcmp(o->verb, "bus-test") ? bus_test(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter) : detect(&adapter);
         zb_adapter_close(&adapter);
     }
     if (o->log_filename) snprintf(log_name, sizeof log_name, "%s", o->log_filename);
@@ -609,7 +628,7 @@ int main(int count, char **words)
     o.device = 8; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
-    if (strcmp(o.verb, "read") && strcmp(o.verb, "write") && strcmp(o.verb, "detect") && strcmp(o.verb, "reset") && strcmp(o.verb, "format")) return usage_error("Unknown command", o.verb);
+    if (strcmp(o.verb, "read") && strcmp(o.verb, "write") && strcmp(o.verb, "detect") && strcmp(o.verb, "reset") && strcmp(o.verb, "format") && strcmp(o.verb, "bus-test")) return usage_error("Unknown command", o.verb);
     if (!strcmp(o.verb, "read") || !strcmp(o.verb, "write")) {
         bool writing = o.verb[0] == 'w';
         if (!o.filename) return usage_error("Please give a file name, for example mydisk.d64", NULL);
@@ -631,6 +650,7 @@ int main(int count, char **words)
     if ((!strcmp(o.verb, "format") || !strcmp(o.verb, "write")) && !o.force && !zb_system_can_ask())
         return usage_error("Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
 
+    zb_system_stay_awake();
     zb_log_start(o.verbose);
     zb_log("ZoomBlaster image %s, %s", ZOOMBLASTER_VERSION, o.verb);
     zb_system_catch_cancel();

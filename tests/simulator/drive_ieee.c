@@ -167,12 +167,18 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
         if (!d->secondary_expected) return;
         d->secondary_expected = false;
         d->channel = byte & 15;
+        d->first_data_byte = true;
         d->opening = (byte & 0xf0) == 0xf0;
         if (d->opening) d->open_length = 0;
         if ((byte & 0xf0) == 0xe0) set_status(d, 0, " OK", 0, 0);
         return;
     }
     if (!d->listening) return;
+    if (d->first_data_byte && byte == 0x3f) {
+        d->dice = d->dice * 1103515245u + 12345u;
+        if ((d->dice >> 16) % 100 < d->unlisten_chance) { finish_listening(d); return; }
+    }
+    d->first_data_byte = false;
     if (d->opening) { if (d->open_length < sizeof d->open_name) d->open_name[d->open_length++] = byte; }
     else if (d->channel == 15) { if (d->command_length < 60) d->command[d->command_length++] = byte; }
     else if (d->channel == 2) { d->buffer[d->buffer_position] = byte; d->buffer_position = (d->buffer_position + 1) & 255; }

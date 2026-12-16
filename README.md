@@ -43,6 +43,12 @@ See all the options:
 
     .\image --help
 
+## Testing the connection
+
+This sends test data to the drive's memory and reads some of it back. It does not touch the disk:
+
+    .\image bus-test --device 8
+
 ## Writing
 
 ZoomBlaster writes the whole image, then reads the whole disk back and compares it with the file. Sectors that do not match are written again. At the end it tells you if the disk matches, or which sectors do not.
