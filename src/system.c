@@ -12,6 +12,7 @@ void (*zb_on_wait)(void);
 #include <windows.h>
 #include <tlhelp32.h>
 #include <io.h>
+#include <mmsystem.h>
 
 static volatile LONG finished;
 
@@ -28,7 +29,11 @@ static BOOL WINAPI on_console_event(DWORD event)
 
 void zb_system_catch_cancel(void) { SetConsoleCtrlHandler(on_console_event, TRUE); }
 void zb_system_finished(void) { finished = 1; }
-void zb_system_stay_awake(void) { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED); }
+void zb_system_stay_awake(void)
+{
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    timeBeginPeriod(1);         /* so that a pause of 2 ms is not 16; ends with the program */
+}
 bool zb_system_is_screen(void) { return _isatty(_fileno(stdout)); }
 bool zb_system_can_ask(void) { return _isatty(_fileno(stdin)) && _isatty(_fileno(stdout)); }
 bool zb_system_replace_file(const char *from, const char *to) { return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) != 0; }

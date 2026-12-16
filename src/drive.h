@@ -43,19 +43,20 @@ zb_result zb_drive_open(zb_drive *drive, int channel, const char *name);
 zb_result zb_drive_close(zb_drive *drive, int channel);
 zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length);
 
-/* Fills the buffer behind a "#" channel with 256 bytes.
- *
- * Some IEEE-488 drives (seen on an SFD-1001) often take a first data byte of
- * $3F for the bus command "unlisten", which is the same byte. They stop
- * listening, and the adapter reports that nothing was accepted. The drive is
- * fine and simply has to be asked again. $3F is common there: each sector of a
- * file that goes on to track 63 starts with it. */
+/* Some IEEE-488 drives are not quite ready for data right after they have been
+ * addressed. Measured on an SFD-1001: among the first five bytes, those with
+ * their six lowest bits set ($3F, $7F, $BF, $FF) may get lost or changed, and
+ * $3F, which is also the bus command "unlisten", makes the drive hang up. A
+ * short pause prevents all of that. */
+enum { ZB_SETTLE_MS = 15 };
+
+/* Fills the buffer behind a "#" channel with 256 bytes. */
 zb_result zb_drive_fill_buffer(zb_drive *drive, int channel, const uint8_t *data);
 
-/* One try at that. Returns 1 if the drive took the data, 0 if it did not, or a
- * negative zb_result. roundabout: send a harmless byte first, which lands at
- * the end of the buffer and is replaced when the real last byte arrives. */
-int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, bool roundabout, int pause_ms);
+/* One try at that. Returns 1 if the drive took the data, 0 if it hung up, or a
+ * negative zb_result. */
+int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, int pause_ms);
+
 /* Reads until the drive says that was all, or the space is full. Returns how
  * many bytes came, or a negative zb_result. */
 int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size);

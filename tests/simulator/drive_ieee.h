@@ -23,8 +23,10 @@ typedef struct drive_ieee {
     uint64_t now_us, busy_until_us, next_step_us;
     bool listening, talking, frozen;
     int channel, accept_state, talk_state;
-    bool secondary_expected, opening, first_data_byte;
-    unsigned unlisten_chance, dice;  /* percent of $3F first data bytes taken for UNLISTEN, as a real SFD-1001 does */
+    bool secondary_expected, opening;
+    /* A real SFD-1001 is shaky just after ATN: see ZB_SETTLE_MS in src/drive.h. */
+    uint64_t attention_ended_us;
+    unsigned shaky_percent, dice;
     uint8_t command[64], open_name[64];
     size_t command_length, open_length;
     uint8_t status[64];

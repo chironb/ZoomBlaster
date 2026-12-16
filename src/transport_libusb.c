@@ -20,7 +20,10 @@ typedef struct usb_transport { zb_transport functions; libusb_context *context; 
 static uint64_t now(void)
 {
 #ifdef _WIN32
-    return GetTickCount64();
+    LARGE_INTEGER ticks, per_second;             /* GetTickCount only moves every 16 ms */
+    QueryPerformanceFrequency(&per_second);
+    QueryPerformanceCounter(&ticks);
+    return (uint64_t)(ticks.QuadPart / per_second.QuadPart * 1000 + ticks.QuadPart % per_second.QuadPart * 1000 / per_second.QuadPart);
 #else
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);

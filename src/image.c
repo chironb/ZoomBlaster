@@ -190,7 +190,7 @@ static int bus_test(zb_adapter *adapter, const options *o)
     bool all_good;
     int exit_code = connect(adapter, o, &drive);
     if (exit_code >= 0) return exit_code;
-    printf("Device %d: %s\nTesting the connection. This takes a few minutes. The disk is not touched.\n", o->device, drive.model);
+    printf("Device %d: %s\nTesting the connection. This takes a minute or two. The disk is not touched.\n", o->device, drive.model);
     result = zb_bus_test(&drive, &all_good);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
     puts(all_good ? "\nGood: everything arrives in the end." : "\nNOT GOOD: some data does not arrive. Please keep the log.");

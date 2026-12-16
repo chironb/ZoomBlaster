@@ -317,21 +317,19 @@ def _(n):
     check(r, "Track  3 sector  4: write did not verify" in r.text and "Track 81 sector  0" in r.text, "say which")
 @test("SFD-1001 write protected disk")
 def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G82], disk=D82, protected=1, save=disk, **IEEE_DRIVE), "write protected"); on_disk(n, disk, d82, "d82", **IEEE_DRIVE)
-@test("SFD-1001 write sectors that start with 3F")
+@test("SFD-1001 write sectors that start with difficult bytes")
 def _(n):
-    # As on a disk with files on track 63. The drive often takes 3F for UNLISTEN.
-    path, data = titled("track63.d82", bytes(0x3f if i % 256 == 0 and i // 256 % 3 == 0 else i // 256 * 5 + i & 255 for i in range(1066496)), 38 * 29 * 256, bytes(6) + TITLE)
-    for chance in 73, 100:
-        disk = saved(n); log = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", log, path], disk=D82, save=disk, unlisten=chance, **IEEE_DRIVE)
-        wrote(r, 4166); check(r, "got stuck" not in r.text and "0 drive resets" in r.text, "ask again instead of resetting the drive")
-        check(r, "AGAIN" in open(log).read(), "mention it in the log"); on_disk(n, disk, data, "d82", **IEEE_DRIVE)
+    # 3F 7F BF FF get lost or changed if they come too soon after addressing.
+    path, data = titled("hard.d82", bytes(b"\x3f\xbf\x7f\xff"[(i + i // 256) % 4] if i % 256 < 8 else i // 256 * 5 + i & 255 for i in range(1066496)), 38 * 29 * 256, bytes(6) + TITLE)
+    disk = saved(n); log = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", log, path], disk=D82, save=disk, shaky=100, **IEEE_DRIVE)
+    wrote(r, 4166); check(r, "got stuck" not in r.text and "written more than once" not in r.text, "right the first time"); on_disk(n, disk, data, "d82", **IEEE_DRIVE)
 @test("SFD-1001 bus test")
 def _(n):
-    r = Run(n, ["bus-test", "--device", "11"], drive="sfd1001", device=11)
-    check(r, r.code == 0 and "0 changed" in r.text and "256 right" in r.text.split("the way ZoomBlaster")[1], "everything arrives in the end")
-    check(r, r.text.count("refused,") == 14 and "roundabout way:                 20 right" in r.text, "show each way")
+    r = Run(n, ["bus-test", "--device", "11"], drive="sfd1001", device=11); lines = [l for l in r.text.splitlines() if "right," in l]
+    check(r, r.code == 0 and "256 right" in lines[-1], "everything arrives")
+    check(r, len(lines) == 10 and " 25 right" not in lines[0] and all(" 25 right" in l for l in lines[4:-1]), "show which pause is long enough")
 @test("1541 bus test", rom=True)
-def _(n): r = Run(n, ["bus-test"], disk=D64); check(r, r.code == 0 and r.text.count("256 right") == 2, "everything arrives")
+def _(n): r = Run(n, ["bus-test"], disk=D64); check(r, r.code == 0 and r.text.count("256 right") == 1 and r.text.count(" 25 right") == 9, "everything arrives")
 @test("write keeps the tuning in the log")
 def _(n):
     path = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", path, G82], disk=D82, **IEEE_DRIVE); log = open(path).read()

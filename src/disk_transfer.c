@@ -228,6 +228,9 @@ static zb_result do_sector(zb_disk_transfer *r, int track, int sector, bool *fas
  * plus a little margin. IEEE-488 drives are tuned while reading; see below. */
 enum { TURN_MS = 200, FIRST_GAP_MS = 104, LONGEST_GAP_MS = 185, GAP_TOO_SHORT_MS = 20, SMALLEST_GAP_MS = 40 };
 
+/* A real SFD-1001 needs more than 110 ms for writing. */
+static const int write_gaps[] = { 150, 165, 180, 130 };
+
 static int interleave_for(const zb_disk_transfer *r, bool fast, int sectors)
 {
     if (fast) return 3;
@@ -255,15 +258,14 @@ static void tune_gap(zb_disk_transfer *r, int track, int sectors, int steps, uin
  * of the disk uses the one that was fastest. */
 static void try_write_gaps(zb_disk_transfer *r, int track, int steps, uint64_t elapsed_ms)
 {
-    static const int gaps[] = { FIRST_GAP_MS, 145, 180, 65 };
-    enum { GAPS = sizeof gaps / sizeof gaps[0] };
+    enum { GAPS = sizeof write_gaps / sizeof write_gaps[0] };
     int average;
     if (steps < 8 || r->gaps_tried >= GAPS) return;
     average = (int)(elapsed_ms / (uint64_t)steps);
     zb_log("TUNING: track %d took %d ms per sector with a gap of %d ms", track, average, r->gap_ms);
     if (!r->best_average_ms || average < r->best_average_ms) { r->best_average_ms = average; r->best_gap_ms = r->gap_ms; }
     r->gaps_tried++;
-    r->gap_ms = r->gaps_tried < GAPS ? gaps[r->gaps_tried] : r->best_gap_ms;
+    r->gap_ms = r->gaps_tried < GAPS ? write_gaps[r->gaps_tried] : r->best_gap_ms;
     if (r->gaps_tried == GAPS) zb_log("TUNING: using a gap of %d ms from here on", r->gap_ms);
 }
 
@@ -331,7 +333,7 @@ static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bo
     zb_result result = finish_job(r);
     r->job = job;
     if (r->on_job) r->on_job(r, job, only_bad);
-    r->gap_ms = FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
+    r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
     if (result == ZB_OK) result = prepare_drive(r, *fast, first_time);
     if (is_jam(result)) { zb_log("JAM while getting ready: %s", zb_result_text(result)); result = unstick(r, *fast); }
     if (result == ZB_STUCK && *fast) { *fast = false; r->jams_in_a_row = 0; result = unstick(r, false); }

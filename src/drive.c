@@ -31,12 +31,22 @@ static zb_result release(zb_drive *drive, uint8_t goodbye)
     return accepted == 1 ? ZB_OK : ZB_DRIVE_SILENT;
 }
 
+static void settle(zb_drive *drive, const uint8_t *data, int length)
+{
+    /* Plain commands never hold such a byte, so they need not wait. */
+    if (!drive->adapter->is_ieee488) return;
+    for (int i = 0; i < length && i < 16; i++)
+        if ((data[i] & 0x3f) == 0x3f) { drive->adapter->transport->sleep_ms(drive->adapter->transport, ZB_SETTLE_MS); return; }
+}
+
 static zb_result send_to(zb_drive *drive, int secondary, const uint8_t *data, int length)
 {
     zb_result result = address(drive, BUS_LISTEN, secondary, ZB_PATIENCE_DISK_MS), farewell;
     if (result != ZB_OK) return result;
     if (length > 0) {
-        int accepted = zb_bus_write(drive->adapter, false, false, data, length, ZB_PATIENCE_DISK_MS);
+        int accepted;
+        settle(drive, data, length);
+        accepted = zb_bus_write(drive->adapter, false, false, data, length, ZB_PATIENCE_DISK_MS);
         if (accepted < 0) return (zb_result)accepted;
         if (accepted != length) result = ZB_DRIVE_SILENT;
     }
@@ -49,33 +59,29 @@ zb_result zb_drive_command(zb_drive *drive, const void *command, int length)
     return send_to(drive, BUS_CHANNEL | 15, command, length < 0 ? (int)strlen(command) : length);
 }
 
-int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, bool roundabout, int pause_ms)
+int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, int pause_ms)
 {
-    uint8_t message[257] = { 0 };
     char command[16];
-    int length = roundabout ? 257 : 256, accepted;
+    int accepted;
     zb_result result;
-    memcpy(message + (roundabout ? 1 : 0), data, 256);
-    snprintf(command, sizeof command, "B-P:%d %d", channel, roundabout ? 255 : 0);
+    snprintf(command, sizeof command, "B-P:%d 0", channel);
     result = zb_drive_command(drive, command, -1);
     if (result == ZB_OK) result = address(drive, BUS_LISTEN, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
     if (result != ZB_OK) return result;
     if (pause_ms) drive->adapter->transport->sleep_ms(drive->adapter->transport, pause_ms);
-    accepted = zb_bus_write(drive->adapter, false, false, message, length, ZB_PATIENCE_DISK_MS);
+    accepted = zb_bus_write(drive->adapter, false, false, data, 256, ZB_PATIENCE_DISK_MS);
     if (accepted < 0) return accepted;
     result = release(drive, UNLISTEN);
-    return result != ZB_OK ? (int)result : accepted == length;
+    return result != ZB_OK ? (int)result : accepted == 256;
 }
 
 zb_result zb_drive_fill_buffer(zb_drive *drive, int channel, const uint8_t *data)
 {
-    static const int pauses[] = { 0, 1, 3, 10 };
-    enum { PLAIN_TRIES = 12, ALL_TRIES = 18 };
-    for (int attempt = 0; attempt < (drive->adapter->is_ieee488 ? ALL_TRIES : 1); attempt++) {
-        int taken = zb_drive_offer_block(drive, channel, data, attempt >= PLAIN_TRIES, pauses[attempt % 4]);
+    for (int attempt = 1; attempt <= (drive->adapter->is_ieee488 ? 5 : 1); attempt++) {
+        int taken = zb_drive_offer_block(drive, channel, data, drive->adapter->is_ieee488 ? ZB_SETTLE_MS * attempt : 0);
         if (taken < 0) return (zb_result)taken;
         if (taken) {
-            if (attempt) zb_log("AGAIN: first byte %02x, the drive took the data at try %d", data[0], attempt + 1);
+            if (attempt > 1) zb_log("AGAIN: first byte %02x, the drive took the data at try %d", data[0], attempt);
             return ZB_OK;
         }
         if (zb_cancel_requested) return ZB_CANCELLED;

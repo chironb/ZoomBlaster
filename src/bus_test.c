@@ -5,8 +5,16 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { CHANNEL = 2, TIMES = 20 };
+enum { CHANNEL = 2, TIMES = 25 };
 typedef struct score { int right, refused, changed; } score;
+
+/* The bytes that some drives find hardest, all at the start. */
+static void make_hard_data(uint8_t *data, int turn)
+{
+    static const uint8_t hard[] = { 0x3f, 0xbf, 0x7f, 0xff };
+    for (int i = 0; i < 256; i++) data[i] = (uint8_t)(i * 13 + turn * 7 + (i >> 3));
+    for (int i = 0; i < 6; i++) data[i] = hard[(i + turn + i * (turn / 4 % 4)) % 4];
+}
 
 static void make_data(uint8_t *data, int first_byte)
 {
@@ -19,7 +27,7 @@ static void make_data(uint8_t *data, int first_byte)
  * changed byte. */
 static zb_result count(zb_drive *drive, const uint8_t *data, int accepted, score *s)
 {
-    static const int places[] = { 0, 1, 2, 127, 254, 255 };
+    static const int places[] = { 0, 1, 2, 3, 4, 5, 6, 20, 127, 254, 255 };
     if (accepted < 0) return (zb_result)accepted;
     if (!accepted) { s->refused++; return ZB_OK; }
     for (size_t i = 0; i < sizeof places / sizeof places[0]; i++) {
@@ -49,11 +57,11 @@ static void print_score(const char *what, const score *s)
 
 zb_result zb_bus_test(zb_drive *drive, bool *all_good)
 {
-    static const int suspects[] = { 0x3f, 0x5f }, pauses[] = { 0, 1, 3, 10, 30 };
+    static const int pauses[] = { 0, 1, 2, 3, 5, 8, 12, 15, 20 };
     uint8_t data[256];
     char what[60];
     zb_result result = zb_drive_open(drive, CHANNEL, "#");
-    score every = { 0 }, normal = { 0 };
+    score normal = { 0 };
     int status;
 
     *all_good = false;
@@ -61,38 +69,23 @@ zb_result zb_bus_test(zb_drive *drive, bool *all_good)
         if (status > 0) fprintf(stderr, "The drive says: %s\n", drive->status_text);
         return status > 0 ? ZB_DRIVE_ERROR : (zb_result)status;
     }
-    puts("Every possible first byte, sent once:"); fflush(stdout);
-    for (int first = 0; first < 256 && result == ZB_OK; first++) {
+    printf("The hardest data, sent %d times after each pause:\n", TIMES); fflush(stdout);
+    for (size_t way = 0; way < sizeof pauses / sizeof pauses[0] && result == ZB_OK; way++) {
         score one = { 0 };
-        make_data(data, first);
-        result = count(drive, data, zb_drive_offer_block(drive, CHANNEL, data, false, 0), &one);
-        if (one.refused || one.changed) {
-            printf("  First byte %02X: %s\n", first, one.refused ? "refused" : "changed on the way"); fflush(stdout);
-            zb_log("RESULT: first byte %02x %s", first, one.refused ? "refused" : "changed");
+        for (int i = 0; i < TIMES && result == ZB_OK; i++) {
+            make_hard_data(data, i);
+            result = count(drive, data, zb_drive_offer_block(drive, CHANNEL, data, pauses[way]), &one);
         }
-        every.right += one.right; every.refused += one.refused; every.changed += one.changed;
+        snprintf(what, sizeof what, "Pause of %d ms:", pauses[way]);
+        if (result == ZB_OK) print_score(what, &one);
     }
-    if (result == ZB_OK) print_score("All 256 together:", &every);
-    for (int k = 0; k < 2 && result == ZB_OK; k++) {
-        make_data(data, suspects[k]);
-        printf("First byte %02X, sent %d times each way:\n", suspects[k], TIMES); fflush(stdout);
-        for (int way = 0; way <= 5 && result == ZB_OK; way++) {
-            score s = { 0 };
-            for (int i = 0; i < TIMES && result == ZB_OK; i++)
-                result = count(drive, data, zb_drive_offer_block(drive, CHANNEL, data, way == 5, way == 5 ? 0 : pauses[way]), &s);
-            if (way == 5) snprintf(what, sizeof what, "The roundabout way:");
-            else snprintf(what, sizeof what, "After a pause of %d ms:", pauses[way]);
-            if (result == ZB_OK) print_score(what, &s);
-        }
-    }
-    /* And now the way that writing a disk does it, with all its tricks. */
+    puts("Every first byte, the way ZoomBlaster writes disks:"); fflush(stdout);
     for (int first = 0; first < 256 && result == ZB_OK; first++) {
         make_data(data, first);
         result = zb_drive_fill_buffer(drive, CHANNEL, data);
         result = count(drive, data, result == ZB_OK ? 1 : (int)result, &normal);
     }
     if (result == ZB_OK) {
-        puts("Every first byte, the way ZoomBlaster writes disks:");
         print_score("All 256 together:", &normal);
         *all_good = normal.right == 256;
         result = zb_drive_close(drive, CHANNEL);

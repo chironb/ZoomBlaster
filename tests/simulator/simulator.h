@@ -11,8 +11,8 @@
  *   ZB_SIM_PROTECTED      the disk is write protected
  *   ZB_SIM_SAVE           save the disk here at the end (1541: raw; use a name
  *                         ending in .raw, which ZB_SIM_DISK can load again)
- *   ZB_SIM_UNLISTEN       percent of first data bytes $3F that an IEEE-488 drive
- *                         takes for the command UNLISTEN (default 73)
+ *   ZB_SIM_SHAKY          percent of the bytes 3F 7F BF FF that an IEEE-488 drive
+ *                         gets wrong just after it was addressed (default 70)
  *   ZB_SIM_ERRORS         list of track:sector:code, e.g. "17:3:5,20:1:4"
  *   ZB_SIM_DEVICE         device number, default 8
  *   ZB_SIM_FREEZE_MS      the drive locks up at this time, until it is reset

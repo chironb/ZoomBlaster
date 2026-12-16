@@ -412,7 +412,7 @@ static void scene(void)
         drive_kind = DRIVE_IEEE;
         ieee_drive.device_number = device;
         ieee_drive.job_delay_us = setting_ms("ZB_SIM_JOB_MS") ? setting_ms("ZB_SIM_JOB_MS") : 20000;
-        ieee_drive.unlisten_chance = (unsigned)atoi(setting("ZB_SIM_UNLISTEN", "73"));
+        ieee_drive.shaky_percent = (unsigned)atoi(setting("ZB_SIM_SHAKY", "70"));
         ieee_drive.sides = strcmp(kind, "8050") ? 2 : 1;
         ieee_drive.drives = strcmp(kind, "sfd1001") ? 2 : 1;
         ieee_drive.rom_magic = strcmp(kind, "8050") ? 0xc866 : 0xf2e9;
