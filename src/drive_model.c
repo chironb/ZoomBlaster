@@ -62,10 +62,14 @@ static const known_rom known_roms[] = {
 /* The disk controller of the drives with two processors has its own ROM. */
 typedef struct known_controller { uint32_t checksum; int units; const char *name, *model; } known_controller;
 static const known_controller known_controllers[] = {
-    { 0xb51150de, 1, "251257-02A", NULL },                              /* 2 KB, all others but the last two 1 KB */
+    /* This chip holds the same 1 KB twice, but a real SFD-1001 shows something
+     * else in place of the first half. The 1 KB is exactly what Commodore's
+     * source code of September 2, 1983 gives. */
+    { 0xf0aa31bd, 1, "251257-02A", NULL },
     { 0x9e9a9f90, 2, "901884-01, for Tandon or Matsushita mechanisms", NULL },
     { 0xbab998c9, 2, "901885-04, for Micropolis mechanisms", NULL },
     { 0x2915327a, 2, "901869-01, for MPI mechanisms", NULL },
+    /* 2 KB */
     { 0x13a24482, 2, "DOS 2.7B", "8250LP" }, { 0x253e760f, 2, "SpeedDOS", "8250LP with SpeedDOS" },
 };
 
