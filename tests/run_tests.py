@@ -696,6 +696,12 @@ def _(n):
 @test("vice 1541: sector", rom=True)
 def _(n): r = ViceRun(n, ["command", "I0", "sector", "17", "3", "a"], "1541", disk=D64); check(r, r.code == 0 and r.file("a") == d64[d64_block(17, 3) * 256:][:256], "read ahead is forgotten after B-P")
 
+@test("vice 1541: the DOS finds records in a REL file", rom=True)
+def _(n):
+    cards = b"".join(f"CARD {i:03d}".encode().ljust(99) + b"\r" for i in range(1, 301)); path = os.path.join(folder, "cards.rel"); open(path, "wb").write(cards); disk = after(n, "1541")
+    r = File(n, ["write", "--record-length", "100", path], disk=prepared("1541", False), save=disk); check(r, r.code == 0, "write")
+    r = ViceRun(n, [w for k in (50, 1, 300, 128, 3) for w in ("record", "CARDS", "100", str(k))], "1541", disk=disk); check(r, all(f"CARD {k:03d} " in r.text for k in (50, 1, 300, 128, 3)), "find the right cards")
+
 def run_one(entry):
     name, rom, function = entry
     if rom and not options.rom: return name, "skipped (no 1541 ROM)"

@@ -1,6 +1,7 @@
 /* Does what VICE 3.10 does with opencbm.dll (its src/serial/realdevice.c): one
  * byte at a time, in the order in which a C64's KERNAL would ask for them.
  *   load NAME FILE | save NAME FILE | command TEXT | status | pieces NAME FILE N
+ *   record NAME LENGTH NUMBER: like PRINT#15,"P"... and then GET#2 for each byte
  *   sector T S FILE | nothing                (device from VICE_DEVICE, usually 8)
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include <stdint.h>
@@ -79,6 +80,17 @@ int main(int count, char **words)
             cbm_untalk(drive); command("B-P:2 0"); cbm_talk(drive, device, 2);
             do { uint8_t data = read_byte(); if (!(state & 2)) fputc(data, file); } while (!state);
             cbm_untalk(drive); cbm_close(drive, device, 2); fclose(file);
+        } else if (!strcmp(words[i], "record")) {
+            const char *name = words[++i];
+            int length = atoi(words[++i]), record = atoi(words[++i]);
+            state = 0; cbm_open(drive, device, 2, NULL, 0);
+            while (*name) write_byte((uint8_t)*name++);
+            write_byte(','); write_byte('L'); write_byte(','); write_byte((uint8_t)length); cbm_unlisten(drive);
+            cbm_listen(drive, device, 15);
+            write_byte('P'); write_byte(98); write_byte((uint8_t)record); write_byte((uint8_t)(record >> 8)); write_byte(1); write_byte(13);
+            cbm_unlisten(drive);
+            for (int k = 1; k < length; k++) { cbm_talk(drive, device, 2); putchar(read_byte()); cbm_untalk(drive); }
+            putchar('\n'); cbm_close(drive, device, 2); show_status();
         } else if (!strcmp(words[i], "light")) puts(simulator_light() ? "light on" : "light off");
         else if (!strcmp(words[i], "talk")) { cbm_talk(drive, device, 15); read_byte(); }
         else if (!strcmp(words[i], "reset")) cbm_reset(drive);
