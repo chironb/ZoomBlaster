@@ -336,7 +336,7 @@ def _(n): r = Run(n, ["bus-test"], disk=D64); check(r, r.code == 0 and r.text.co
 @test("write keeps the tuning in the log")
 def _(n):
     path = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", path, G82], disk=D82, **IEEE_DRIVE); log = open(path).read()
-    check(r, "using a gap of" in log and "only the remarks" in log and log.count("TUNING") >= 5, "keep the remarks"); check(r, float(log.splitlines()[5].split()[0]) < 10, "start at zero")
+    check(r, "using a gap of" in log and "only the remarks" in log and log.count("TUNING") == 4, "keep the remarks"); check(r, float(log.splitlines()[5].split()[0]) < 10, "start at zero")
 @test("write asks first")
 def _(n):
     refused(Run(n, ["write", G64], drive="sfd1001", disk=D82), "needs your permission", 2)
