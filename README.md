@@ -126,6 +126,8 @@ To undo this, delete that one file again. Your OpenCBM installation is not chang
 
 While VICE uses the ZoomFloppy, no other program can use it. Loading runs at the drive's normal speed. Programs with their own fast loader do not work with real drives in VICE.
 
+The ZoomFloppy's light blinks while VICE is using the drive, and goes out when it is done.
+
 If something goes wrong, look at `zoomblaster-vice.log` in your temporary folder (type `%TEMP%` into the address bar of the File Explorer).
 
 ## Testing the connection

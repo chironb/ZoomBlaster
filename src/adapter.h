@@ -16,6 +16,7 @@ typedef struct zb_adapter {
     bool is_ieee488;             /* it found an IEEE-488 drive when plugged in */
     bool needs_recovery;         /* the last command never finished */
     bool was_interrupted;        /* an earlier program had left it stuck */
+    bool is_resting;             /* told that nothing is going on; see zb_adapter_rest */
     int recoveries;              /* how often it had to be unstuck */
 } zb_adapter;
 
@@ -26,6 +27,13 @@ void zb_adapter_close(zb_adapter *adapter);
  * answers again. Works while a command hangs, with nothing unplugged. */
 zb_result zb_adapter_recover(zb_adapter *adapter, const char *reason);
 zb_result zb_adapter_reset_drives(zb_adapter *adapter);
+
+/* For a program that keeps the adapter for a long time but is mostly idle. The
+ * adapter's light blinks from its hello until it is told that all is done, and
+ * it blinks in just the same way after an error. A program that dies while the
+ * adapter rests leaves no mess behind either. Wake it before using it again. */
+void zb_adapter_rest(zb_adapter *adapter);
+zb_result zb_adapter_wake(zb_adapter *adapter);
 
 /* These return a count or value (0 or more), or a negative zb_result. After a
  * negative result the adapter must be recovered before anything else. */

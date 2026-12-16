@@ -358,6 +358,9 @@ static void sim_sleep_ms(zb_transport *t, int ms)
     if (adapter_gone) clock_ticks = end > clock_ticks ? end : clock_ticks;
 }
 
+/* The adapter's own light. It does not blink here, but it is on when it would. */
+bool simulator_light(void) { return port_value[SIM_PORT_C] & 4; }
+
 static int sim_clear_stalls(zb_transport *t)
 {
     if (adapter_gone) return ZB_GONE;

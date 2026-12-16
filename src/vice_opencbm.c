@@ -78,6 +78,7 @@ static void mend(const char *what)
 static int call_device(int direction, int device, int secondary)
 {
     uint8_t message[2] = { (uint8_t)(direction | device), (uint8_t)secondary };
+    if (zb_adapter_wake(&v.adapter) != ZB_OK) { mend("the adapter did not wake up"); if (v.adapter.needs_recovery) return 0; }
     for (;;) {
         int accepted = zb_bus_write(&v.adapter, true, direction == BUS_TALK, message, 2, ZB_PATIENCE_DISK_MS);
         if (accepted < 0) { mend("a drive did not answer its call"); return 0; }
@@ -90,7 +91,7 @@ static int call_device(int direction, int device, int secondary)
             if (lines < 0) { mend("the adapter did not answer"); return 0; }
             if (lines & (ZB_LINE_NDAC | ZB_LINE_NRFD)) { v.adapter.transport->sleep_ms(v.adapter.transport, ZB_SETTLE_MS); return 1; }
         }
-        if (!v.reset_at || now() - v.reset_at > START_UP_MS) return 0;
+        if (!v.reset_at || now() - v.reset_at > START_UP_MS) { zb_adapter_rest(&v.adapter); return 0; }
         v.adapter.transport->sleep_ms(v.adapter.transport, 100);
     }
 }
@@ -129,6 +130,7 @@ static int say_goodbye(uint8_t goodbye)
 {
     int accepted = zb_bus_write(&v.adapter, true, false, &goodbye, 1, ZB_PATIENCE_DISK_MS);
     if (accepted < 0) mend("a drive did not let go");
+    zb_adapter_rest(&v.adapter);
     return accepted == 1 ? 0 : 1;
 }
 
@@ -177,6 +179,7 @@ EXPORT int CALL cbm_driver_open(CBM_FILE *file, int port)
     zb_drive_init(&v.drive, &v.adapter, 8, 0);
     v.group = getenv("ZB_VICE_READ_AHEAD") ? atoi(getenv("ZB_VICE_READ_AHEAD")) : 1;
     if (v.group < 1 || v.group > READ_AHEAD) v.group = 1;
+    zb_adapter_rest(&v.adapter);
     v.is_open = true;
     *file = &v;
     return 0;
@@ -200,7 +203,8 @@ EXPORT int CALL cbm_reset(CBM_FILE file)
     if (!v.is_open) return 1;
     v.listening = v.talking = false; v.waiting = 0; v.ahead.position = v.ahead.length = 0;
     memset(v.sent, 0, sizeof v.sent);
-    if (zb_adapter_reset_drives(&v.adapter) != ZB_OK) mend("the reset did not finish");
+    if (zb_adapter_wake(&v.adapter) != ZB_OK || zb_adapter_reset_drives(&v.adapter) != ZB_OK) mend("the reset did not finish");
+    zb_adapter_rest(&v.adapter);
     v.reset_at = now();
     return 0;
 }
@@ -221,13 +225,16 @@ EXPORT int CALL cbm_open(CBM_FILE file, unsigned char device, unsigned char chan
 
 EXPORT int CALL cbm_close(CBM_FILE file, unsigned char device, unsigned char channel)
 {
+    int result;
     (void)file;
     if (!v.is_open) return 1;
     forget_ahead(device, channel & 15);
     v.sent[channel & 15] = 0;
     end_talk(); v.waiting = 0; v.listening = false;
     if (call_device(BUS_LISTEN, device, BUS_CLOSE | (channel & 15)) != 1) return 1;
-    return say_goodbye(UNLISTEN);
+    result = say_goodbye(UNLISTEN);
+    save_log();                         /* so that it can be read while VICE runs */
+    return result;
 }
 
 EXPORT int CALL cbm_raw_write(CBM_FILE file, const void *data, size_t length)

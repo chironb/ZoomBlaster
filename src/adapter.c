@@ -159,6 +159,23 @@ zb_result zb_adapter_reset_drives(zb_adapter *adapter)
     return (zb_result)failed(adapter, "reset", result);
 }
 
+void zb_adapter_rest(zb_adapter *adapter)
+{
+    if (adapter->is_resting || adapter->needs_recovery) return;
+    adapter->is_resting = adapter->transport->control_out(adapter->transport, REQUEST_SHUTDOWN, QUICK_TIMEOUT_MS) >= 0;
+}
+
+zb_result zb_adapter_wake(zb_adapter *adapter)
+{
+    uint8_t info[8] = { 0 };
+    int got;
+    if (!adapter->is_resting) return ZB_OK;
+    adapter->is_resting = false;
+    got = adapter->transport->control_in(adapter->transport, REQUEST_INIT, info, sizeof info, INIT_TIMEOUT_MS);
+    if (got >= 3) return ZB_OK;
+    return (zb_result)failed(adapter, "waking the adapter", got < 0 ? got : ZB_STALLED);
+}
+
 int zb_bus_write(zb_adapter *adapter, bool attention, bool talk, const uint8_t *data, int length, int timeout_ms)
 {
     uint8_t mode = (uint8_t)(PROTOCOL_NORMAL | (attention ? FLAG_ATTENTION : 0) | (talk ? FLAG_TALK : 0));
