@@ -55,7 +55,9 @@ int main(int count, char **words)
                 /* like GET# in BASIC: let go, and ask about something else in between */
                 if (piece && got % piece == 0) { cbm_untalk(drive); if (got % (piece * 8) == 0) show_status(); cbm_talk(drive, device, 2); }
             }
-            cbm_untalk(drive); cbm_close(drive, device, in_pieces ? 2 : 0);
+            /* VICE 3.10 was seen to leave this out after LOAD */
+            if (in_pieces) cbm_untalk(drive);
+            cbm_close(drive, device, in_pieces ? 2 : 0);
             fclose(file); printf("%d bytes\n", got);
         } else if (!strcmp(words[i], "save")) {
             FILE *file; int c;

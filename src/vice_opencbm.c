@@ -4,8 +4,10 @@
  * has the 13 functions that VICE 3.10 asks for, and does the work with
  * ZoomBlaster's own code. It is not a replacement for other OpenCBM programs.
  *
- * VICE hands over and asks for one byte at a time, and each trip to the adapter
- * costs time. So bytes are collected here, in both directions.
+ * VICE hands over one byte at a time. Bytes for the drive are collected here.
+ * Bytes from the drive are not, unless ZB_VICE_READ_AHEAD says how many to ask
+ * for at once: with VICE 3.10 and a real 1541, groups of 64 took 3.4 ms per byte
+ * and single bytes 2.4. While VICE works through a group, the drive waits.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive.h"
 #include "log.h"
@@ -25,7 +27,7 @@
 typedef void *CBM_FILE;
 
 enum { BUS_LISTEN = 0x20, BUS_TALK = 0x40, BUS_CHANNEL = 0x60, BUS_CLOSE = 0xe0, BUS_OPEN = 0xf0, UNLISTEN = 0x3f, UNTALK = 0x5f };
-enum { BLOCK = 254, READ_AHEAD_AFTER = 32, READ_AHEAD = 64, START_UP_MS = 3000 };
+enum { BLOCK = 254, READ_AHEAD_AFTER = 32, READ_AHEAD = 254, START_UP_MS = 3000 };
 
 /* Bytes that came from the drive but were not asked for yet. They belong to
  * one channel, and stay good if the program looks away in between. */
@@ -44,6 +46,7 @@ static struct {
     /* receiving */
     bool talking, talk_sent, last_had_end;
     int run;                            /* bytes asked for in a row */
+    int group;                          /* how many to ask for at once */
     ahead ahead;
 } v;
 
@@ -129,10 +132,17 @@ static int say_goodbye(uint8_t goodbye)
     return accepted == 1 ? 0 : 1;
 }
 
+/* VICE does not always say when a drive may stop talking. */
+static void end_talk(void)
+{
+    if (v.talking && v.talk_sent) say_goodbye(UNTALK);
+    v.talking = v.talk_sent = false;
+}
+
 static int start_listening(unsigned char device, int secondary, bool naming)
 {
     if (!v.is_open) return 1;
-    v.talking = false; v.waiting = 0;
+    end_talk(); v.waiting = 0;
     v.device = device; v.channel = secondary & 15; v.naming = naming;
     v.listening = call_device(BUS_LISTEN, device, secondary) == 1;
     return !v.listening;
@@ -165,6 +175,8 @@ EXPORT int CALL cbm_driver_open(CBM_FILE *file, int port)
         return 1;
     }
     zb_drive_init(&v.drive, &v.adapter, 8, 0);
+    v.group = getenv("ZB_VICE_READ_AHEAD") ? atoi(getenv("ZB_VICE_READ_AHEAD")) : 1;
+    if (v.group < 1 || v.group > READ_AHEAD) v.group = 1;
     v.is_open = true;
     *file = &v;
     return 0;
@@ -213,7 +225,7 @@ EXPORT int CALL cbm_close(CBM_FILE file, unsigned char device, unsigned char cha
     if (!v.is_open) return 1;
     forget_ahead(device, channel & 15);
     v.sent[channel & 15] = 0;
-    v.talking = false; v.waiting = 0; v.listening = false;
+    end_talk(); v.waiting = 0; v.listening = false;
     if (call_device(BUS_LISTEN, device, BUS_CLOSE | (channel & 15)) != 1) return 1;
     return say_goodbye(UNLISTEN);
 }
@@ -251,7 +263,7 @@ EXPORT int CALL cbm_talk(CBM_FILE file, unsigned char device, unsigned char chan
 {
     (void)file;
     if (!v.is_open) return 1;
-    v.listening = false; v.waiting = 0;
+    end_talk(); v.listening = false; v.waiting = 0;
     v.device = device; v.channel = channel & 15; v.run = 0;
     v.talking = true; v.talk_sent = v.last_had_end = false;
     if (v.ahead.device != device || v.ahead.channel != v.channel || v.ahead.position >= v.ahead.length) {
@@ -304,7 +316,8 @@ static bool read_byte(uint8_t *byte)
         return true;
     }
     a->device = v.device; a->channel = v.channel;
-    a->length = fetch(a->data, v.run >= READ_AHEAD_AFTER ? READ_AHEAD : 1);
+    if (v.group > 1 && v.run >= READ_AHEAD_AFTER) zb_log("asking for %d bytes", v.group);
+    a->length = fetch(a->data, v.run >= READ_AHEAD_AFTER ? v.group : 1);
     a->position = 0; a->ends = false;
     if (a->length <= 0) { a->length = 0; return false; }
     {

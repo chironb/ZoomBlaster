@@ -581,7 +581,8 @@ vice_program = file_program.replace("file-simulated", "vice-simulated")
 class ViceRun(Run):
     def __init__(self, n, arguments, kind, **settings):
         self.out = tempfile.mkdtemp(dir=folder); drive = SFD if kind == "sfd" else {}
-        super().__init__(n, ["VICE_DEVICE=" + ("11" if kind == "sfd" else "8"), "ZB_VICE_LOG_FOLDER=" + self.out, vice_program, *arguments], tool="/usr/bin/env", cwd=self.out, **{**drive, **settings})
+        ahead = settings.pop("ahead", 64)
+        super().__init__(n, [f"ZB_VICE_READ_AHEAD={ahead}", "VICE_DEVICE=" + ("11" if kind == "sfd" else "8"), "ZB_VICE_LOG_FOLDER=" + self.out, vice_program, *arguments], tool="/usr/bin/env", cwd=self.out, **{**drive, **settings})
     def file(self, name): return open(os.path.join(self.out, name), "rb").read()
     def log(self): return open(os.path.join(self.out, "zoomblaster-vice.log")).read()
 def both_vice(name):
@@ -591,8 +592,9 @@ def both_vice(name):
     return add
 @both_vice("load")
 def _(kind, drive, device, n):
-    r = ViceRun(n, ["status", "load", "BIG GAME", "a", "status", "load", "NOPE", "b", "status", "load", "$", "c", "load", "A_B", "d"], kind, disk=prepared(kind, True))
-    check(r, r.code == 0 and "73," in r.text and "FILE NOT FOUND\n" in r.text and "62," in r.text, "messages"); check(r, r.file("a") == CONTENT["big game.prg"] and r.file("d") == CONTENT["a_b.prg"] and b"TEST DISK" in r.file("c"), "contents")
+    for ahead in (1, 64, 254):
+        r = ViceRun(n, ["status", "load", "BIG GAME", "a", "status", "load", "NOPE", "b", "status", "load", "$", "c", "load", "A_B", "d"], kind, disk=prepared(kind, True), ahead=ahead)
+        check(r, r.code == 0 and "73," in r.text and "FILE NOT FOUND\n" in r.text and "62," in r.text, "messages"); check(r, r.file("a") == CONTENT["big game.prg"] and r.file("d") == CONTENT["a_b.prg"] and b"TEST DISK" in r.file("c"), "contents")
 @both_vice("read in little pieces")
 def _(kind, drive, device, n):
     for size in ("1", "7", "45"):
