@@ -202,7 +202,7 @@ int zb_run(const common_options *o, zb_work work, const void *options, const cha
         exit_code = !strcmp(o->verb, "detect") ? detect(&adapter) : !strcmp(o->verb, "reset") ? reset(&adapter, o) : work(&adapter, options);
         zb_adapter_close(&adapter);
     }
-    if (!log_name && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED))) log_name = default_log;
+    if (!log_name && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED && strcmp(o->verb, "reset")))) log_name = default_log;
     if (log_name) {
         if (zb_log_save(log_name)) printf("The log is in %s\n", log_name);
         else fprintf(stderr, "Could not write the log to %s\n", log_name);

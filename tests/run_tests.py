@@ -546,6 +546,8 @@ def _(n):
 def _(n):
     for extra in ({}, {"one_byte": 1}):
         path = os.path.join(folder, f"memory{len(extra)}.bin"); r = Drive(n, ["read-memory", "--device", "11", "--from", "FF00", "--length", "100", path], **SFD, **extra); check(r, r.code == 0 and open(path, "rb").read() == b"\xaa" * 254 + b"\x66\xc8", "exactly")
+@test("drive: reset leaves no log")
+def _(n): r = Drive(n, ["reset"], **SFD); check(r, r.code == 0 and "The log is in" not in r.text, "quiet when all is well")
 @test("drive: command line")
 def _(n):
     for words, text in (([], "ZoomBlaster drive"), (["explode"], "Unknown command"), (["command"], "which DOS command"), (["command", "$"], "file list"), (["command", "M-R{zz}"], "does not know"), (["command", "N0:X,Y"], "needs your permission"), (["command", "I0" + "X" * 60], "too long"),
