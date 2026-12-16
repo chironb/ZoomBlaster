@@ -112,6 +112,22 @@ Save part of the drive's memory to a file. The numbers are hexadecimal. This sav
 
     .\drive read-memory --device 8 --from C000 --length 4000 rom.bin
 
+## Using your drives in VICE
+
+[VICE](https://vice-emu.sourceforge.io/) can use a real disk drive instead of an emulated one. This works with the 64-bit Windows version of VICE 3.10:
+
+1. Close VICE.
+2. Copy `opencbm.dll` from the `For VICE` folder into VICE's `bin` folder, next to `x64sc.exe`.
+3. Start VICE. In the menu, choose **Preferences**, then **Settings...**. In the list on the left, click **Peripheral devices**, then **Drive**.
+4. For drive 8, untick **True drive emulation** and tick **Virtual (traps)**.
+5. Next to **Virtual backend**, choose **Real device (OpenCBM)**.
+
+To undo this, delete that one file again. Your OpenCBM installation is not changed.
+
+While VICE uses the ZoomFloppy, no other program can use it. Loading runs at the drive's normal speed. Programs with their own fast loader do not work with real drives in VICE.
+
+If something goes wrong, look at `zoomblaster-vice.log` in your temporary folder (type `%TEMP%` into the address bar of the File Explorer).
+
 ## Testing the connection
 
 This sends test data to the drive's memory and reads some of it back. It does not touch the disk:

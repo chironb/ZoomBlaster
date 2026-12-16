@@ -16,7 +16,7 @@ static void set_status(drive_ieee *d, int code, const char *text, int track, int
 void drive_ieee_power_on(drive_ieee *d)
 {
     d->lines = 0; d->data = 0; d->listening = d->talking = d->frozen = d->secondary_expected = d->opening = false;
-    d->entry = NULL;
+    d->entry = NULL; d->file_channel = d->reading_channel = -1;
     d->command_length = d->open_length = 0; d->accept_state = d->talk_state = 0;
     d->busy_until_us = d->now_us + 900000;
     set_status(d, 73, "CBM DOS V2.7 8250", 0, 0);
@@ -157,11 +157,31 @@ static uint8_t *find_entry(drive_ieee *d, int drive, const uint8_t *name, size_t
     return NULL;
 }
 
-/* "0:NAME,P,W" */
+static void read_file(drive_ieee *d, int drive, const uint8_t *name, size_t length)
+{
+    const uint8_t *entry = find_entry(d, drive, name, length);
+    int t, s;
+    d->listing_length = d->buffer_position = 0; d->reading_channel = d->channel;
+    if (!entry) { set_status(d, 62, "FILE NOT FOUND", 0, 0); return; }
+    for (t = entry[3], s = entry[4]; t && d->listing_length < sizeof d->listing - 254; ) {
+        const uint8_t *data = sector_at(d, drive, t, s);
+        size_t used = data[0] ? 254 : data[1] - 1u;
+        memcpy(d->listing + d->listing_length, data + 2, used); d->listing_length += used;
+        t = data[0]; s = data[1];
+    }
+    set_status(d, 0, " OK", 0, 0);
+}
+
+/* "0:NAME,P,W", and what a C64 sends for SAVE (channel 1) and LOAD: "NAME" */
 static void open_file(drive_ieee *d)
 {
-    uint8_t *name = d->open_name + 2, *comma = memchr(d->open_name, ',', d->open_length);
-    int drive = d->open_name[0] == '1';
+    uint8_t *name, *comma;
+    int drive = d->open_name[0] == '1' && d->open_name[1] == ':';
+    if (d->open_length > 1 && d->open_name[1] == ':') { } else { memmove(d->open_name + 2, d->open_name, 60); memcpy(d->open_name, "0:", 2); d->open_length += 2; }
+    if (d->channel == 1 && !memchr(d->open_name, ',', d->open_length)) { memcpy(d->open_name + d->open_length, ",P,W", 4); d->open_length += 4; }
+    name = d->open_name + 2; comma = memchr(d->open_name, ',', d->open_length);
+    if (!comma) { read_file(d, drive, name, d->open_length - 2); return; }
+    d->file_channel = d->channel;
     if (d->open_length < 4 || d->open_name[1] != ':' || !comma || comma + 4 != d->open_name + d->open_length) { set_status(d, 33, "SYNTAX ERROR", 0, 0); return; }
     d->busy_until_us = d->now_us + 400000;
     if (d->write_protected) { set_status(d, 26, "WRITE PROTECT ON", 39, 1); return; }
@@ -311,7 +331,7 @@ static void finish_listening(drive_ieee *d)
     if (!d->listening) return;
     d->listening = false;
     if (d->opening && d->open_length && d->open_name[0] == '$') { d->opening = false; list_directory(d, d->open_length > 1 && d->open_name[1] == '1'); }
-    else if (d->opening && d->channel == 2 && d->open_length && d->open_name[0] != '#') { d->opening = false; open_file(d); }
+    else if (d->opening && d->open_length && d->open_name[0] != '#') { d->opening = false; open_file(d); }
     else if (d->opening) { d->opening = false; set_status(d, d->open_length && d->open_name[0] == '#' ? 0 : 33, d->open_length && d->open_name[0] == '#' ? " OK" : "SYNTAX ERROR", 0, 0); }
     else if (d->channel == 15 && d->command_length) run_command(d);
 }
@@ -328,7 +348,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
         d->channel = byte & 15;
         d->opening = (byte & 0xf0) == 0xf0;
         if (d->opening) d->open_length = 0;
-        if ((byte & 0xf0) == 0xe0) { set_status(d, 0, " OK", 0, 0); if (d->channel == 2) close_file(d); }
+        if ((byte & 0xf0) == 0xe0) { if (memcmp(d->status, "62", 2)) set_status(d, 0, " OK", 0, 0); if (d->channel == d->file_channel) close_file(d); if (d->channel == d->reading_channel) d->reading_channel = -1; }
         return;
     }
     if (!d->listening) return;
@@ -337,7 +357,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
         if ((d->dice >> 16) % 100 < d->shaky_percent) {
             /* Seen on a real SFD-1001: the rest of the file was taken without a
              * word of complaint, and went nowhere. */
-            if (d->entry && d->channel == 2) { d->file_deaf = true; return; }
+            if (d->entry && d->channel == d->file_channel) { d->file_deaf = true; return; }
             if (byte == 0x3f) { finish_listening(d); return; }      /* taken for UNLISTEN */
             if (byte == 0xbf) return;                               /* lost */
             byte &= 0xf8;                                           /* misread */
@@ -345,7 +365,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
     }
     if (d->opening) { if (d->open_length < sizeof d->open_name) d->open_name[d->open_length++] = byte; }
     else if (d->channel == 15) { if (d->command_length < 60) d->command[d->command_length++] = byte; }
-    else if (d->channel == 2 && d->entry) {
+    else if (d->entry && d->channel == d->file_channel) {
         if (d->file_full || d->file_deaf) return;
         if (d->file_count == 254) save_file_block(d, false);
         if (d->entry && !d->file_full) d->file_block[d->file_count++] = byte;
@@ -361,7 +381,7 @@ static bool next_byte(drive_ieee *d, uint8_t *byte, bool *last)
         *last = d->status_position + 1 >= d->status_length;
         return true;
     }
-    if (d->channel == 0) {
+    if (d->channel == 0 || d->channel == d->reading_channel) {
         if (d->buffer_position >= d->listing_length) return false;
         *byte = d->listing[d->buffer_position]; *last = d->buffer_position + 1 >= d->listing_length;
         return true;
@@ -374,7 +394,7 @@ static bool next_byte(drive_ieee *d, uint8_t *byte, bool *last)
 static void byte_taken(drive_ieee *d)
 {
     if (d->channel == 15) { if (++d->status_position >= d->status_length) set_status(d, 0, " OK", 0, 0); }
-    else if (d->channel == 0) d->buffer_position++;
+    else if (d->channel == 0 || d->channel == d->reading_channel) d->buffer_position++;
     else d->buffer_position = (d->buffer_position + 1) & 255;
 }
 

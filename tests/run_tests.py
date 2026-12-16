@@ -576,6 +576,42 @@ def _(n):
         r = Drive(n, words, **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")
 
 
+# ---- opencbm.dll for VICE ----
+vice_program = file_program.replace("file-simulated", "vice-simulated")
+class ViceRun(Run):
+    def __init__(self, n, arguments, kind, **settings):
+        self.out = tempfile.mkdtemp(dir=folder); drive = SFD if kind == "sfd" else {}
+        super().__init__(n, ["VICE_DEVICE=" + ("11" if kind == "sfd" else "8"), "ZB_VICE_LOG_FOLDER=" + self.out, vice_program, *arguments], tool="/usr/bin/env", cwd=self.out, **{**drive, **settings})
+    def file(self, name): return open(os.path.join(self.out, name), "rb").read()
+    def log(self): return open(os.path.join(self.out, "zoomblaster-vice.log")).read()
+def both_vice(name):
+    def add(function):
+        tests.append(("vice SFD: " + name, False, functools.partial(function, "sfd", SFD, ["--device", "11"])))
+        tests.append(("vice 1541: " + name, True, functools.partial(function, "1541", {}, [])))
+    return add
+@both_vice("load")
+def _(kind, drive, device, n):
+    r = ViceRun(n, ["status", "load", "BIG GAME", "a", "status", "load", "NOPE", "b", "status", "load", "$", "c", "load", "A_B", "d"], kind, disk=prepared(kind, True))
+    check(r, r.code == 0 and "73," in r.text and "FILE NOT FOUND\n" in r.text and "62," in r.text, "messages"); check(r, r.file("a") == CONTENT["big game.prg"] and r.file("d") == CONTENT["a_b.prg"] and b"TEST DISK" in r.file("c"), "contents")
+@both_vice("read in little pieces")
+def _(kind, drive, device, n):
+    for size in ("1", "7", "45"):
+        r = ViceRun(n, ["command", "I0", "pieces", "0:NOTES" if kind == "sfd" else "0:NOTES,S,R", "a", size], kind, disk=prepared(kind, True)); check(r, r.code == 0 and r.file("a") == CONTENT["notes.seq"], f"nothing lost with pieces of {size}")
+@both_vice("save")
+def _(kind, drive, device, n):
+    disk = after(n, kind); shaky = {"shaky": 100} if kind == "sfd" else {}
+    r = ViceRun(n, ["command", "I0", "save", "BIG GAME", os.path.join(PC, "big game.prg"), "status", "save", "A_B", os.path.join(PC, "a_b.prg"), "status"], kind, disk=prepared(kind, False), save=disk, **shaky)
+    check(r, r.code == 0 and r.text.count("saved") == 2 and r.text.count("00, OK") == 2, "messages"); intact(n, kind, drive, device, disk, ("big game.prg", "a_b.prg"))
+@both_vice("jam")
+def _(kind, drive, device, n):
+    r = ViceRun(n, ["command", "I0", "load", "BIG GAME", "a", "reset", "load", "A_B", "b"], kind, disk=prepared(kind, True), freeze_ms=8000 if kind == "1541" else 3600); check(r, r.code == 0 and ("ERROR" in r.text or "NOT PRESENT" in r.text) and r.file("b") == CONTENT["a_b.prg"] and "JAM" in r.log(), "go on after it")
+@test("vice: no drive, no ZoomFloppy")
+def _(n):
+    r = ViceRun(n, ["load", "X", "a", "command", "I0"], "1541", drive="none"); check(r, r.code == 0 and r.text.count("DEVICE NOT PRESENT") == 2, "say so")
+    r = ViceRun(n, ["load", "X", "a"], "sfd", device=9); check(r, r.code == 0 and "DEVICE NOT PRESENT" in r.text, "say so")
+@test("vice 1541: sector", rom=True)
+def _(n): r = ViceRun(n, ["command", "I0", "sector", "17", "3", "a"], "1541", disk=D64); check(r, r.code == 0 and r.file("a") == d64[d64_block(17, 3) * 256:][:256], "read ahead is forgotten after B-P")
+
 def run_one(entry):
     name, rom, function = entry
     if rom and not options.rom: return name, "skipped (no 1541 ROM)"

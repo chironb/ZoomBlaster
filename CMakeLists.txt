@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ZoomBlaster VERSION 0.5.3 LANGUAGES C)
+project(ZoomBlaster VERSION 0.6.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
@@ -38,6 +38,14 @@ if(BUILD_PROGRAM)
             target_link_libraries(${program} PRIVATE pthread)
         endif()
     endforeach()
+    if(WIN32 AND LIBUSB_ROOT)
+        # ---- For the emulator VICE: a file called opencbm.dll ----
+        add_library(opencbm SHARED ${ZOOMBLASTER_SOURCES} src/vice_opencbm.c src/transport_libusb.c)
+        set_target_properties(opencbm PROPERTIES PREFIX "")
+        target_include_directories(opencbm PRIVATE "${LIBUSB_ROOT}/include/libusb-1.0")
+        target_link_libraries(opencbm PRIVATE "${LIBUSB_ROOT}/lib/libusb-1.0.a" winmm)
+        target_link_options(opencbm PRIVATE -static)
+    endif()
 endif()
 
 # ---- The same programs, wired to a simulated ZoomFloppy (Linux) ----
@@ -60,6 +68,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(${program}-simulated PRIVATE src tests/firmware/stubs)
         target_link_libraries(${program}-simulated PRIVATE firmware)
     endforeach()
+
+    # What VICE would do with opencbm.dll, in one program
+    add_executable(vice-simulated tests/vice_calls.c src/vice_opencbm.c ${ZOOMBLASTER_SOURCES}
+        tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive_ieee.c)
+    target_include_directories(vice-simulated PRIVATE src tests/firmware/stubs)
+    target_link_libraries(vice-simulated PRIVATE firmware)
 
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
