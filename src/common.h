@@ -32,6 +32,11 @@ int zb_explain_write_protected(const char *what_did_not_happen);
 /* Says why a drive had to be given up, for results other than ZB_OK. */
 int zb_explain_stop(const zb_drive *drive, zb_result result, const char *question);
 
+/* Shows the time that a long step takes, if someone is looking at the screen.
+ * Start it with the adapter and a label (NULL: nothing to show, only count).
+ * End it with NULL; that returns the seconds it took. */
+unsigned long zb_show_waiting(zb_adapter *adapter, const char *label);
+
 /* Opens the adapter, does the work and tidies up. "detect" and "reset" are
  * done here. A log is saved if the user asked for one, or as default_log if
  * something went wrong. */

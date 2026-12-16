@@ -29,12 +29,12 @@ typedef struct drive_ieee {
     unsigned shaky_percent, dice;
     uint8_t command[64], open_name[64];
     size_t command_length, open_length;
-    uint8_t status[64];
+    uint8_t status[256];
     size_t status_length, status_position;
     bool status_is_memory;
     uint8_t buffer[256];
     size_t buffer_position;
-    bool blank, write_protected;
+    bool blank, write_protected, one_byte_only;
     uint8_t listing[8192];
     size_t listing_length;
     uint64_t job_delay_us;         /* time the DOS needs before it starts looking for a sector */

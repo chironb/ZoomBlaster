@@ -257,9 +257,9 @@ static void run_command(drive_ieee *d)
     while (d->command_length && text[d->command_length - 1] == '\r') text[--d->command_length] = 0;
     if (d->command_length >= 5 && !memcmp(text, "M-R", 3)) {
         uint16_t address = (uint16_t)(d->command[3] | d->command[4] << 8);
-        int count = d->command_length > 5 ? d->command[5] : 1;
-        d->status_length = (size_t)count;
-        for (int i = 0; i < count && i < 64; i++) {
+        int count = d->command_length > 5 && !d->one_byte_only ? d->command[5] : 1;
+        d->status_length = (size_t)count < sizeof d->status ? (size_t)count : sizeof d->status;
+        for (int i = 0; i < count && i < (int)sizeof d->status; i++) {
             uint16_t at = (uint16_t)(address + i);
             d->status[i] = at == 0xfffe ? (uint8_t)d->rom_magic : at == 0xffff ? (uint8_t)(d->rom_magic >> 8) : 0xaa;
         }
@@ -272,6 +272,16 @@ static void run_command(drive_ieee *d)
         d->buffer_position = (size_t)(b & 255); set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'N' && strchr(text, ':')) {
         format_disk(d, text[1] == '1', strchr(text, ':') + 1);
+    } else if (d->command_length == 8 && !memcmp(text, "M-W\x0c\0\x02", 6)) {
+        d->device_number = d->command[6] & 31;
+    } else if (text[0] == 'V') {
+        for (int s = 1, drive = text[1] == '1'; s < 29; s++) {
+            uint8_t *directory = sector_at(d, drive, 39, s);
+            for (int at = 0; at < 256; at += 32) if (directory[at + 2] && !(directory[at + 2] & 0x80)) directory[at + 2] = 0;
+            if (!directory[0]) break;
+        }
+        d->busy_until_us = d->now_us + 60000000;
+        set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'S' && d->command_length > 3 && text[2] == ':') {
         scratch(d, text[1] == '1', d->command + 3, d->command_length - 3);
     } else if (text[0] == 'I') {

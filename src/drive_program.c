@@ -1,0 +1,373 @@
+/* ZoomBlaster "drive": looking after the drives themselves.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "common.h"
+#include "disk_format.h"
+#include "disk_formatter.h"
+#include "log.h"
+#include "system.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct options {
+    common_options common;
+    const char *text;                    /* the word after the command */
+    int from, length;                    /* read-memory; -1 if not given */
+    uint8_t dos_command[64];
+    int dos_length, new_device;
+} options;
+
+static const char help[] =
+"ZoomBlaster drive " ZOOMBLASTER_VERSION " - looks after Commodore disk drives,\n"
+"with a ZoomFloppy\n"
+"\n"
+"  drive detect                          Show the drives that are connected\n"
+"  drive reset                           Free a stuck ZoomFloppy and reset the drives\n"
+"  drive status --device 8               Show what the drive last reported, and what\n"
+"                                        that means\n"
+"  drive info --device 8                 Show what the drive and the disk in it are\n"
+"  drive command --device 8 \"I0\"         Send a DOS command and show the answer\n"
+"  drive validate --device 8             Clean up the disk's map of free blocks\n"
+"  drive set-device --device 8 9         Give the drive another device number, until\n"
+"                                        it is reset or switched off\n"
+"  drive read-memory --device 8 --from C000 --length 4000 rom.bin\n"
+"                                        Save a part of the drive's memory to a file.\n"
+"                                        The numbers are hexadecimal\n"
+"\n"
+"Options:\n"
+"  --device N       Device number of the drive, usually 8 (the default) to 11\n"
+"  --drive N        Dual drives only: 0 (the default) or 1\n"
+"  --force          Do not ask before changing a disk or replacing a file\n"
+"  --log FILE       Save a log of everything that was sent and received\n"
+"  --verbose        Show that log on the screen while working\n"
+"  --adapter N      With several ZoomFloppies: 0 (the default), 1, ...\n"
+"\n"
+"In a DOS command, {xx} stands for the byte with that hexadecimal number. For\n"
+"example, \"M-R{00}{c0}{10}\" reads 16 bytes from address C000.\n"
+"\n"
+"Options for reset:\n"
+"  --end-stuck      First close hung OpenCBM and nibtools programs\n"
+"\n"
+"Press Ctrl+C at any time to stop cleanly.\n"
+"Exit codes: 0 fine, 1 the drive reports an error, 2 wrong command line,\n"
+"            3 failed, 4 cancelled\n";
+
+static bool parse_hex(const char *text, int high, int *value)
+{
+    char *end;
+    long number;
+    if (*text == '$') text++;
+    if (!isxdigit((unsigned char)*text)) return false;
+    number = strtol(text, &end, 16);
+    if (*end || number < 0 || number > high) return false;
+    *value = (int)number;
+    return true;
+}
+
+/* Returns -1 to carry on, or an exit code. */
+static int parse(int count, char **words, options *o)
+{
+    for (int i = 1; i < count; i++) {
+        const char *word = words[i], *value = i + 1 < count ? words[i + 1] : NULL;
+        int used = zb_parse_common_option(&o->common, word, value);
+        if (used < 0) return EXIT_USAGE;
+        if (used) { i += used - 1; continue; }
+        if (!strcmp(word, "--help") || !strcmp(word, "-h") || !strcmp(word, "/?")) { fputs(help, stdout); return EXIT_PERFECT; }
+        if (!strcmp(word, "--version")) { puts("ZoomBlaster " ZOOMBLASTER_VERSION); return EXIT_PERFECT; }
+        if (word[0] == '-' && word[1]) {
+            bool good = value != NULL, known = true;
+            if (!strcmp(word, "--from")) good = good && parse_hex(value, 0xffff, &o->from);
+            else if (!strcmp(word, "--length")) good = good && parse_hex(value, 0x10000, &o->length) && o->length > 0;
+            else known = false;
+            if (!known) return zb_usage_error(&o->common, "Unknown option", word);
+            if (!good) return zb_usage_error(&o->common, "Missing or wrong value after", word);
+            i++;
+            continue;
+        }
+        if (!o->common.verb) o->common.verb = word;
+        else if (!o->text) o->text = word;
+        else return zb_usage_error(&o->common, "Not understood", word);
+    }
+    if (!o->common.verb) { fputs(help, stdout); return EXIT_USAGE; }
+    return -1;
+}
+
+/* Turns what was typed into the bytes to send. */
+static bool prepare_command(const char *typed, options *o)
+{
+    for (; *typed; typed++) {
+        char c = *typed;
+        if (o->dos_length == 58) return false;             /* as much as a 1541 has room for, and more than most */
+        if (c == '{') {
+            char digits[3] = { typed[1], typed[1] ? typed[2] : 0, 0 };
+            int value;
+            if (!isxdigit((unsigned char)digits[0]) || !isxdigit((unsigned char)digits[1]) || typed[3] != '}' || !parse_hex(digits, 255, &value)) return false;
+            o->dos_command[o->dos_length++] = (uint8_t)value;
+            typed += 3;
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);      /* the DOS's plain letters */
+        if (c < ' ' || c > '_') return false;
+        o->dos_command[o->dos_length++] = (uint8_t)c;
+    }
+    return o->dos_length > 0;
+}
+
+static bool starts_with(const options *o, const char *text)
+{ return o->dos_length >= (int)strlen(text) && !memcmp(o->dos_command, text, strlen(text)); }
+
+static bool changes_disk(const options *o)
+{
+    static const char *const starts[] = { "N", "S", "V", "D", "C", "R", "U2", "UB", "B-W", "B-A", "B-F", "B-E", "M-E", "U3", "U4", "U5", "U6", "U7", "U8", "UC", "UD", "UE", "UF", "UG", "UH" };
+    for (size_t i = 0; i < sizeof starts / sizeof starts[0]; i++) if (starts_with(o, starts[i])) return true;
+    return false;
+}
+
+/* ---- what the drive says ---- */
+static const char *meaning(int code)
+{
+    static const struct { int code; const char *text; } known[] = {
+        { 0, "Everything is fine." }, { 1, "Files were deleted. The first number tells how many." },
+        { 25, "What was written does not read back correctly." }, { 26, "The disk is write protected." },
+        { 30, "The drive did not understand the command." }, { 31, "The drive does not know this command." },
+        { 32, "The command is too long." }, { 33, "* and ? are not allowed there." }, { 34, "The file name is missing." },
+        { 39, "The drive does not know this command." }, { 50, "There is no such record in the file." },
+        { 51, "Too much data for this record." }, { 52, "The file is too big for the disk." },
+        { 60, "The file was never finished (*), or is still being written." }, { 61, "The file is not open." },
+        { 62, "There is no file with that name." }, { 63, "There already is a file with that name." },
+        { 64, "The file is of another type." }, { 65, "That block is already in use." },
+        { 66, "There is no such track or sector." }, { 67, "There is no such track or sector." },
+        { 70, "All channels of the drive are in use." }, { 71, "The map of free blocks is damaged. The validate command may help." },
+        { 72, "The disk or its directory is full." }, { 73, "The drive has just started up. This is its DOS version." },
+        { 74, "There is no disk in the drive, or it is not formatted." },
+    };
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) if (known[i].code == code) return known[i].text;
+    if (code >= 20 && code < 30) return zb_dos_error_meaning(code);
+    return NULL;
+}
+
+/* 73 counts as fine: it is only the greeting after a reset. Except that the
+ * same number is used for a disk of another DOS version. */
+static int show_status(const zb_drive *drive)
+{
+    int code = atoi(drive->status_text);
+    const char *text = meaning(code);
+    bool greeting = code == 73 && !strstr(drive->status_text, "MISMATCH");
+    if (code == 73 && !greeting) text = "This disk was formatted by another version of the DOS. It can only be read.";
+    printf("The drive says: %s\n", drive->status_text);
+    if (text) printf("%c%s\n", toupper((unsigned char)text[0]), text + 1);
+    return code < 20 || greeting ? EXIT_PERFECT : EXIT_BAD_SECTORS;
+}
+
+static int stopped(const zb_drive *drive, zb_result result) { return zb_explain_stop(drive, result, "Is there a disk in it, with the door closed?"); }
+
+/* ---- the commands ---- */
+static int show_info(zb_drive *drive)
+{
+    zb_disk_title title;
+    zb_result result;
+    int protected_disk = zb_drive_is_write_protected(drive);
+    if (protected_disk < 0) return stopped(drive, (zb_result)protected_disk);
+    printf("ROM signature: %04x\n", drive->rom_signature);
+    result = zb_read_disk_title(drive, &title, true);
+    if (result == ZB_OK) printf("Disk: \"%s\" (ID %s), %d blocks free\n", title.name, title.id, title.blocks_free);
+    else if (result == ZB_DRIVE_ERROR) printf("Disk: none, or not readable (%s)\n", drive->status_text);
+    else return stopped(drive, result);
+    if (drive->family == ZB_FAMILY_1541 || drive->family == ZB_FAMILY_157X) printf("Write protected: %s\n", protected_disk ? "yes, or no disk" : "no");
+    return EXIT_PERFECT;
+}
+
+/* Waits for the answer to a command that may take long. */
+static int wait_for_status(zb_drive *drive, const options *o, const char *label)
+{
+    int status;
+    zb_show_waiting(drive->adapter, o->common.verbose ? NULL : label);
+    status = zb_drive_status(drive, 10 * 60 * 1000);
+    zb_show_waiting(NULL, NULL);
+    return status;
+}
+
+static int send_dos_command(zb_drive *drive, const options *o)
+{
+    zb_result result;
+    int status;
+    if (changes_disk(o) && !o->common.force && !zb_ask_for_yes("This command can ERASE or change what is on the disk.")) { puts("Nothing was sent."); return EXIT_CANCELLED; }
+    result = zb_drive_command(drive, o->dos_command, o->dos_length);
+    if (result != ZB_OK) return stopped(drive, result);
+    if (starts_with(o, "M-R") && o->dos_length >= 5) {
+        uint8_t data[256];
+        int wanted = o->dos_length > 5 && o->dos_command[5] ? o->dos_command[5] : 1, at = o->dos_command[3] | o->dos_command[4] << 8;
+        int got = zb_drive_read_text(drive, 15, data, wanted);
+        if (got < 0) return stopped(drive, (zb_result)got);
+        for (int i = 0; i < got; i++) {
+            if (i % 16 == 0) printf("%s%04X ", i ? "\n" : "", (unsigned)(at + i) & 0xffff);
+            printf(" %02X", data[i]);
+        }
+        putchar('\n');
+        return EXIT_PERFECT;
+    }
+    if (starts_with(o, "UJ") || starts_with(o, "U:") || starts_with(o, "U;") || starts_with(o, "UI")) {
+        /* The drive starts again and is away for a moment. */
+        drive->adapter->transport->sleep_ms(drive->adapter->transport, 2000);
+        result = zb_drive_wait_until_ready(drive, 20000);
+        return result == ZB_OK ? show_status(drive) : stopped(drive, result);
+    }
+    status = wait_for_status(drive, o, "Waiting for the drive");
+    return status < 0 ? stopped(drive, (zb_result)status) : show_status(drive);
+}
+
+static int validate(zb_drive *drive, const options *o)
+{
+    zb_disk_title before, after;
+    char command[4], question[300];
+    zb_result result = zb_read_disk_title(drive, &before, true);
+    int status;
+    if (result != ZB_OK) return stopped(drive, result);
+    if (zb_drive_is_write_protected(drive) == 1) return zb_explain_write_protected("Nothing was changed.");
+    snprintf(question, sizeof question, "Disk: \"%s\" (ID %s), %d blocks free\n"
+        "This removes unfinished files (*) and makes a new map of free blocks from the directory.\n"
+        "Do NOT do this with GEOS disks, or disks that hold data outside their files: that data\n"
+        "could be overwritten later.", before.name, before.id, before.blocks_free);
+    if (o->common.force) printf("Disk: \"%s\" (ID %s), %d blocks free\n", before.name, before.id, before.blocks_free);
+    else if (!zb_ask_for_yes(question)) { puts("Nothing was changed."); return EXIT_CANCELLED; }
+    snprintf(command, sizeof command, "V%d", drive->unit);
+    result = zb_drive_command(drive, command, -1);
+    if (result != ZB_OK) return stopped(drive, result);
+    status = wait_for_status(drive, o, "Validating");
+    if (status < 0) return stopped(drive, (zb_result)status);
+    if (status >= 20) {
+        show_status(drive);
+        puts("The disk was not validated. If a file is damaged, copy the others to another disk.");
+        return EXIT_BAD_SECTORS;
+    }
+    result = zb_read_disk_title(drive, &after, true);
+    if (result != ZB_OK) return stopped(drive, result);
+    printf("Done: %d blocks free", after.blocks_free);
+    if (after.blocks_free != before.blocks_free) printf(" (%+d)", after.blocks_free - before.blocks_free);
+    putchar('\n');
+    return EXIT_PERFECT;
+}
+
+/* The DOS keeps its device number twice in memory: once for listening and once
+ * for talking. Where that is comes from Commodore's drive manuals. */
+static int set_device(zb_adapter *adapter, zb_drive *drive, const options *o)
+{
+    uint8_t numbers[2] = { (uint8_t)(0x20 + o->new_device), (uint8_t)(0x40 + o->new_device) };
+    zb_drive moved;
+    zb_result result;
+    unsigned where;
+    if (o->new_device == drive->device) { printf("It already is device %d.\n", drive->device); return EXIT_PERFECT; }
+    switch (drive->family) {
+    case ZB_FAMILY_1541: case ZB_FAMILY_157X: case ZB_FAMILY_2031: where = 0x77; break;
+    case ZB_FAMILY_2040: case ZB_FAMILY_4040: case ZB_FAMILY_8050: case ZB_FAMILY_8250: where = 0x0c; break;
+    case ZB_FAMILY_1581: where = 0; break;
+    default: fputs("ZoomBlaster does not know how to do that with this drive.\n", stderr); return EXIT_FAILED;
+    }
+    zb_drive_init(&moved, adapter, o->new_device, o->common.unit);
+    if (zb_drive_is_present(&moved, &result)) { fprintf(stderr, "Another drive already is device %d.\n", o->new_device); return EXIT_FAILED; }
+    if (result != ZB_OK) return stopped(drive, result);
+    if (where) result = zb_drive_write_memory(drive, where, numbers, 2);
+    else { uint8_t command[4] = { 'U', '0', '>', (uint8_t)o->new_device }; result = zb_drive_command(drive, command, 4); }
+    if (result != ZB_OK) return stopped(drive, result);
+    result = zb_drive_wait_until_ready(&moved, 3000);
+    if (result == ZB_OK) result = zb_drive_identify(&moved);
+    if (result == ZB_CANCELLED || result == ZB_GONE) return stopped(&moved, result);
+    if (result != ZB_OK || moved.family != drive->family) { fprintf(stderr, "The drive does not answer as device %d. Switch it off and on again.\n", o->new_device); return EXIT_FAILED; }
+    printf("It is device %d now, until it is reset or switched off.\n", o->new_device);
+    return EXIT_PERFECT;
+}
+
+static int read_piece(zb_drive *drive, int from, uint8_t *data, int size)
+{
+    uint8_t command[6] = { 'M', '-', 'R', (uint8_t)from, (uint8_t)(from >> 8), (uint8_t)size };
+    zb_result result = zb_drive_command(drive, command, 6);
+    return result == ZB_OK ? zb_drive_read_text(drive, 15, data, size) : (int)result;
+}
+
+static int read_memory(zb_drive *drive, const options *o)
+{
+    enum { PIECE = 64 };
+    uint8_t *data = malloc((size_t)o->length + 1), check[16];
+    int at = 0, piece = PIECE, got = 0, exit_code = EXIT_FAILED;
+    bool live = zb_system_is_screen() && !o->common.verbose;
+    FILE *file;
+    if (!data) return EXIT_FAILED;
+    /* Not every DOS can give several bytes at once, and some may not say so. */
+    for (int i = 0; i < 16 && i < o->length && got >= 0; i++) got = read_piece(drive, o->from + i, check + i, 1);
+    if (got >= 0) {
+        int size = o->length < 16 ? o->length : 16;
+        got = read_piece(drive, o->from, data, size);
+        if (got >= 0 && (got != size || memcmp(data, check, (size_t)size))) { zb_log("reading one byte at a time"); piece = 1; }
+    }
+    while (got >= 0 && at < o->length) {
+        int size = o->length - at < piece ? o->length - at : piece;
+        if (zb_cancel_requested) { got = ZB_CANCELLED; break; }
+        got = read_piece(drive, o->from + at, data + at, size);
+        if (got >= 0 && got != size) got = ZB_DRIVE_SILENT;
+        if (got > 0) at += got;
+        if (live && (at % 256 == 0 || at == o->length)) { printf("\rReading memory... %d of %d bytes", at, o->length); fflush(stdout); }
+    }
+    if (live) putchar('\n');
+    if (got < 0) exit_code = stopped(drive, (zb_result)got);
+    else {
+        bool good;
+        file = fopen(o->text, "wb");
+        good = file && fwrite(data, 1, (size_t)o->length, file) == (size_t)o->length;
+        if (file) good = fclose(file) == 0 && good;
+        if (good) { printf("Saved %d bytes, from %04X to %04X, in %s\n", o->length, (unsigned)o->from, (unsigned)(o->from + o->length - 1), o->text); exit_code = EXIT_PERFECT; }
+        else fprintf(stderr, "Could not write %s\n", o->text);
+    }
+    free(data);
+    return exit_code;
+}
+
+static int do_work(zb_adapter *adapter, const void *work_options)
+{
+    const options *o = work_options;
+    const char *verb = o->common.verb;
+    zb_drive drive;
+    int exit_code = zb_connect(adapter, &o->common, &drive);
+    if (exit_code >= 0) return exit_code;
+    printf("Device %d: %s\n", drive.device, drive.model);
+    fflush(stdout);
+    /* Connecting read the drive's message already; it is gone from the drive now. */
+    if (!strcmp(verb, "status")) return show_status(&drive);
+    if (!strcmp(verb, "info")) return show_info(&drive);
+    if (!strcmp(verb, "command")) return send_dos_command(&drive, o);
+    if (!strcmp(verb, "validate")) return validate(&drive, o);
+    if (!strcmp(verb, "set-device")) return set_device(adapter, &drive, o);
+    return read_memory(&drive, o);
+}
+
+int main(int count, char **words)
+{
+    static const char *const verbs[] = { "detect", "reset", "status", "info", "command", "validate", "set-device", "read-memory" };
+    options o = { 0 };
+    char log_name[64];
+    const char *verb;
+    bool known = false;
+    int exit_code;
+    o.common.program = "drive"; o.common.device = 8; o.from = o.length = -1;
+    exit_code = parse(count, words, &o);
+    if (exit_code >= 0) return exit_code;
+    verb = o.common.verb;
+    for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++) known = known || !strcmp(verb, verbs[i]);
+    if (!known) return zb_usage_error(&o.common, "Unknown command", verb);
+    if (!strcmp(verb, "command")) {
+        if (!o.text) return zb_usage_error(&o.common, "Please say which DOS command, for example \"I0\"", NULL);
+        if (o.text[0] == '$') return zb_usage_error(&o.common, "To see what is on a disk, use: file list", NULL);
+        if (!prepare_command(o.text, &o)) return zb_usage_error(&o.common, "That DOS command is too long, or has a character that the drive does not know", o.text);
+    } else if (!strcmp(verb, "set-device")) {
+        if (!o.text || !zb_parse_number(o.text, 4, 30, &o.new_device)) return zb_usage_error(&o.common, "Please give the new device number, from 4 to 30", NULL);
+    } else if (!strcmp(verb, "read-memory")) {
+        if (!o.text) return zb_usage_error(&o.common, "Please give a file name, for example rom.bin", NULL);
+        if (o.from < 0 || o.length < 0) return zb_usage_error(&o.common, "Please say which part, for example --from C000 --length 4000", NULL);
+        if (o.from + o.length > 0x10000) return zb_usage_error(&o.common, "The memory ends at FFFF", NULL);
+        if (!o.common.force && zb_file_exists(o.text)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.text); return EXIT_USAGE; }
+    } else if (o.text) return zb_usage_error(&o.common, "Not understood", o.text);
+    if (((!strcmp(verb, "command") && changes_disk(&o)) || !strcmp(verb, "validate")) && !o.common.force && !zb_system_can_ask())
+        return zb_usage_error(&o.common, "Changing a disk needs your permission, and nobody is here to give it. Add --force to do it without asking", NULL);
+    snprintf(log_name, sizeof log_name, "drive-%s.log", verb);
+    return zb_run(&o.common, do_work, &o, log_name);
+}

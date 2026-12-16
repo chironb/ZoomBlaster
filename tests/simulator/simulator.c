@@ -438,6 +438,7 @@ static void scene(void)
         if (disk) ieee_drive.image[0] = load(disk, size);
         if (second) ieee_drive.image[1] = load(second, size);
         if (getenv("ZB_SIM_BLANK")) { ieee_drive.blank = true; ieee_drive.image[0] = calloc(1, size); }
+        ieee_drive.one_byte_only = getenv("ZB_SIM_ONE_BYTE") != NULL;
         ieee_drive.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
         ieee_drive.errors[0] = errors;
         drive_ieee_power_on(&ieee_drive);

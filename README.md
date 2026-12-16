@@ -4,14 +4,15 @@ ZoomBlaster copies whole Commodore disks and single files between your disk driv
 
 A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other side plugs into a Commodore disk drive.
 
-It has two programs:
+It has three programs:
 
 - `image` copies **whole disks**.
 - `file` copies **single files**.
+- `drive` looks after the **drive itself**.
 
 `image` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
-> **This is an early version.** So far it can read, write and format disks, and copy and delete single files. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+> **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
 
 ## What you need
 
@@ -80,6 +81,32 @@ Good to know:
 - Files that already exist are never replaced, unless you add `--force`. On a disk, the old file is deleted before the new one is written.
 - GEOS files and REL files are special. Copy the whole disk with `image` to keep them complete. `file` can read REL files, but it cannot write them.
 - Shifted letters and graphics characters in names cannot be kept exactly. ZoomBlaster tells you when that happens.
+
+## Looking after the drive
+
+Show what the drive last reported, and what that means. Try this when its light blinks:
+
+    .\drive status --device 8
+
+Show which drive it is, and which disk is in it:
+
+    .\drive info --device 8
+
+Send the drive a DOS command and see its answer. Commodore's drive manuals list these commands. ZoomBlaster asks first if a command can change the disk:
+
+    .\drive command --device 8 "I0"
+
+Remove unfinished files and make a new map of the free blocks. **Do not do this with GEOS disks**, or with disks that hold data outside their files. ZoomBlaster asks first:
+
+    .\drive validate --device 8
+
+Give a drive another number, so that two drives can work side by side. This lasts until the drive is reset or switched off. Change the first drive before you switch on the second one:
+
+    .\drive set-device --device 8 9
+
+Save part of the drive's memory to a file. The numbers are hexadecimal. This saves the ROM of a 1541:
+
+    .\drive read-memory --device 8 --from C000 --length 4000 rom.bin
 
 ## Testing the connection
 

@@ -126,19 +126,6 @@ static int bus_test(zb_adapter *adapter, const options *o)
 }
 
 /* ---- formatting ---- */
-static zb_transport *waiting_transport;
-static uint64_t waiting_since;
-static long seconds_shown;
-
-static void show_waiting(void)
-{
-    long seconds = (long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
-    if (seconds == seconds_shown) return;
-    seconds_shown = seconds;
-    printf("\rFormatting... %ld:%02ld", seconds / 60, seconds % 60);
-    fflush(stdout);
-}
-
 static int write_protected(void) { return zb_explain_write_protected("Nothing was erased."); }
 
 static int format_failed(const zb_drive *drive, int dos_error, bool quick)
@@ -188,15 +175,10 @@ static int do_format(zb_drive *drive, const options *o, const char *name, const 
 {
     zb_result result;
     int dos_error = 0;
-    waiting_transport = drive->adapter->transport;
-    waiting_since = waiting_transport->now_ms(waiting_transport);
-    seconds_shown = -1;
-    if (zb_system_is_screen() && !o->common.verbose) zb_on_wait = show_waiting;
-    else { puts("Formatting..."); fflush(stdout); }
+    zb_show_waiting(drive->adapter, o->common.verbose ? NULL : "Formatting");
+    if (!zb_on_wait) { puts("Formatting..."); fflush(stdout); }
     result = zb_format_disk(drive, name, id, sides, &dos_error);
-    if (zb_on_wait) putchar('\n');
-    zb_on_wait = NULL;
-    *seconds = (unsigned long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
+    *seconds = zb_show_waiting(NULL, NULL);
     if (result == ZB_DRIVE_ERROR) return format_failed(drive, dos_error, id == NULL);
     if (result != ZB_OK) {
         fprintf(stderr, "Stopped: %s.\nThe disk may be only partly formatted. Format it again before you use it.\n", zb_result_text(result));

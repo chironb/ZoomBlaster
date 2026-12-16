@@ -137,6 +137,34 @@ int zb_parse_common_option(common_options *o, const char *word, const char *valu
     return -1;
 }
 
+static zb_transport *waiting_transport;
+static const char *waiting_label;
+static uint64_t waiting_since;
+static long seconds_shown;
+
+static void show_seconds(void)
+{
+    long seconds = (long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
+    if (seconds == seconds_shown) return;
+    seconds_shown = seconds;
+    printf("\r%s... %ld:%02ld", waiting_label, seconds / 60, seconds % 60);
+    fflush(stdout);
+}
+
+unsigned long zb_show_waiting(zb_adapter *adapter, const char *label)
+{
+    if (adapter) {
+        waiting_transport = adapter->transport;
+        waiting_since = waiting_transport->now_ms(waiting_transport);
+        waiting_label = label; seconds_shown = 0;
+        zb_on_wait = label && zb_system_is_screen() ? show_seconds : NULL;
+        return 0;
+    }
+    if (zb_on_wait && seconds_shown) putchar('\n');
+    zb_on_wait = NULL;
+    return (unsigned long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
+}
+
 int zb_explain_write_protected(const char *what_did_not_happen)
 {
     fprintf(stderr, "The disk is write protected. %s\nUncover the notch on its edge to write to it.\n", what_did_not_happen);

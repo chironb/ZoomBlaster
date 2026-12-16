@@ -19,7 +19,7 @@ cmake -S "$root" -B "$work/cmake" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER
 cmake --build "$work/cmake"
 package="$work/ZoomBlaster"
 rm -rf "$package"; mkdir -p "$package"
-for program in image file; do $host-strip -o "$package/$program.exe" "$work/cmake/$program.exe"; done
+for program in image file drive; do $host-strip -o "$package/$program.exe" "$work/cmake/$program.exe"; done
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$package/"
 cp "$work/libusb/COPYING" "$package/LICENSE-libusb.txt"
 echo "Finished: $package"

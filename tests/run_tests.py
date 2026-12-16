@@ -3,7 +3,7 @@
 
 Usage: run_tests.py IMAGE-PROGRAM [--rom FILE] [--only TEXT]
 
-The `file` program is expected in the same folder as `image`.
+The `file` and `drive` programs are expected in the same folder as `image`.
 
 The 1541 tests need the drive's original 16 KB DOS ROM, which is not included
 because it is Commodore's. Give its name with --rom or in ZB_SIM_ROM. Without
@@ -16,6 +16,7 @@ parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.
 options = parser.parse_args()
 program = os.path.abspath(options.program)
 file_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("image", "file"))
+drive_program = file_program.replace("file-simulated", "drive-simulated")
 folder = tempfile.mkdtemp(prefix="zoomblaster-")
 generator = random.Random(1982)
 
@@ -497,6 +498,59 @@ def _(n):
     out = tempfile.mkdtemp(dir=folder); open(os.path.join(out, "TINY.prg"), "w").write("precious")
     r = File(n, ["read", "--device", "11", "*", "--to", out], disk=prepared("sfd", True), **SFD); check(r, r.code == 1 and "already exists" in r.text and open(os.path.join(out, "TINY.prg")).read() == "precious", "skip")
     r = File(n, ["read", "--device", "11", "tiny", "--to", out, "--force"], disk=prepared("sfd", True), **SFD); check(r, r.code == 0 and open(os.path.join(out, "TINY.prg")).read() == "x", "unless forced")
+
+
+# ---- drive ----
+def Drive(n, arguments, **settings): return Run(n, arguments, tool=drive_program, **settings)
+def both_drives(name):
+    def add(function):
+        tests.append(("drive SFD: " + name, False, functools.partial(function, "sfd", SFD, ["--device", "11"])))
+        tests.append(("drive 1541: " + name, True, functools.partial(function, "1541", {}, [])))
+    return add
+@both_drives("status and info")
+def _(kind, drive, device, n):
+    r = Drive(n, ["status", *device], disk=prepared(kind, True), **drive); check(r, r.code == 0 and "73," in r.text and "just started up" in r.text, "greeting")
+    r = Drive(n, ["info", *device], disk=prepared(kind, True), **drive); check(r, r.code == 0 and '"TEST DISK" (ID AB)' in r.text and "blocks free" in r.text, "the disk")
+    r = Drive(n, ["info", *device], **drive); check(r, r.code == 0 and "none, or not readable" in r.text, "no disk")
+    r = Drive(n, ["status", "--device", "9"], disk=prepared(kind, True), **drive); check(r, r.code == 3 and "No drive answers" in r.text, "nobody there")
+@both_drives("commands")
+def _(kind, drive, device, n):
+    disk = prepared(kind, True); saved_disk = after(n, kind)
+    r = Drive(n, ["command", *device, "i0"], disk=disk, **drive); check(r, r.code == 0 and "00, OK" in r.text, "initialize")
+    r = Drive(n, ["command", *device, "what"], disk=disk, **drive); check(r, r.code == 1 and "31,SYNTAX" in r.text and "does not know" in r.text, "explain")
+    r = Drive(n, ["command", *device, "UJ"], disk=disk, **drive); check(r, r.code == 0 and "73," in r.text, "start again")
+    r = Drive(n, ["command", *device, "M-R{fe}{ff}{02}"], disk=disk, **drive); check(r, r.code == 0 and ("FFFE  66 C8" if kind == "sfd" else "FFFE  67 FE") in r.text, "show memory")
+    r = Drive(n, ["command", *device, "S0:TINY"], answer="no\n", disk=disk, save=saved_disk, **drive); check(r, r.code == 4 and "Nothing was sent" in r.text, "ask"); intact(n, kind, drive, device, saved_disk)
+    r = Drive(n, ["command", *device, "S0:TINY"], answer="yes\n", disk=disk, save=saved_disk, **drive); check(r, r.code == 0 and "01," in r.text, "obey"); intact(n, kind, drive, device, saved_disk, [k for k in CONTENT if k != "tiny.prg"])
+@both_drives("validate")
+def _(kind, drive, device, n):
+    disk = after(n, kind); r = Drive(n, ["validate", *device], answer="yes\n", disk=prepared(kind, True), save=disk, **drive); check(r, r.code == 0 and "Done: " in r.text and "GEOS" in r.text, "do it"); intact(n, kind, drive, device, disk)
+    r = Drive(n, ["validate", *device], answer="\n", disk=prepared(kind, True), **drive); check(r, r.code == 4 and "Nothing was changed" in r.text, "ask")
+    r = Drive(n, ["validate", *device, "--force"], **drive); check(r, r.code == 3 and "formatted disk" in r.text or "Is there a disk" in r.text, "no disk")
+@both_drives("set-device")
+def _(kind, drive, device, n):
+    r = Drive(n, ["set-device", *device, "13"], disk=prepared(kind, True), **drive); check(r, r.code == 0 and "device 13 now" in r.text, "move")
+@both_drives("jam")
+def _(kind, drive, device, n):
+    r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 2100, **drive); check(r, r.code == 3 and "Stopped" in r.text and "drive-info.log" in r.text, "stop, do not hang")
+@test("drive 1541: validate finds a lost block", rom=True)
+def _(n):
+    # At standard speed, the 1541 DOS takes one block too many for a file of exactly 60 x 254 bytes.
+    disk = after(n + "a", "1541"); r = File(n, ["write", "big game.prg", "--speed", "standard"], disk=prepared("1541", False), save=disk); check(r, r.code == 0, "write")
+    r = Drive(n, ["validate", "--force"], disk=disk); check(r, r.code == 0 and "604 blocks free (+1)" in r.text, "get it back")
+@test("drive 1541: read the ROM", rom=True)
+def _(n):
+    path = os.path.join(folder, "rom.bin"); r = Drive(n, ["read-memory", "--from", "C000", "--length", "4000", path]); check(r, r.code == 0 and open(path, "rb").read() == open(options.rom, "rb").read(), "exactly")
+    r = Drive(n, ["read-memory", "--from", "C000", "--length", "4000", path]); check(r, r.code == 2 and "already exists" in r.text, "do not replace")
+@test("drive SFD: read memory one byte at a time")
+def _(n):
+    for extra in ({}, {"one_byte": 1}):
+        path = os.path.join(folder, f"memory{len(extra)}.bin"); r = Drive(n, ["read-memory", "--device", "11", "--from", "FF00", "--length", "100", path], **SFD, **extra); check(r, r.code == 0 and open(path, "rb").read() == b"\xaa" * 254 + b"\x66\xc8", "exactly")
+@test("drive: command line")
+def _(n):
+    for words, text in (([], "ZoomBlaster drive"), (["explode"], "Unknown command"), (["command"], "which DOS command"), (["command", "$"], "file list"), (["command", "M-R{zz}"], "does not know"), (["command", "N0:X,Y"], "needs your permission"), (["command", "I0" + "X" * 60], "too long"),
+            (["set-device"], "new device number"), (["set-device", "99"], "new device number"), (["read-memory", "x"], "which part"), (["read-memory", "--from", "FFFF", "--length", "2", "x"], "ends at FFFF"), (["read-memory", "--from", "G", "x"], "wrong value"), (["status", "x"], "Not understood")):
+        r = Drive(n, words, **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")
 
 
 def run_one(entry):
