@@ -191,14 +191,19 @@ static int find_used(drive_ieee *d, int drive)
                 if (d->used[block]) break;
                 d->used[block] = true; t = data[0]; k = data[1];
             }
-            if ((directory[at + 2] & 7) == 4 && directory[at + 21]) {       /* REL: the index, and the index of indexes */
-                const uint8_t *super = sector_at(d, drive, directory[at + 21], directory[at + 22]);
-                d->used[(super - d->image[drive]) / 256] = true;
-                for (int g = 3; g < 255 && super[g]; g += 2)
-                    for (t = super[g], k = super[g + 1]; t; ) {
-                        const uint8_t *index = sector_at(d, drive, t, k);
-                        d->used[(index - d->image[drive]) / 256] = true; t = index[0]; k = index[1];
-                    }
+            if ((directory[at + 2] & 7) == 4) {                 /* REL: the index of indexes, and the indexes */
+                t = directory[at + 21]; k = directory[at + 22];
+                if (t >= 1 && t <= 77 * d->sides && k < sectors_on_track(t)) {
+                    const uint8_t *super = sector_at(d, drive, t, k);
+                    d->used[(super - d->image[drive]) / 256] = true;
+                    for (int g = 3; g < 255 && super[g]; g += 2)
+                        for (t = super[g], k = super[g + 1]; t >= 1 && t <= 77 * d->sides && k < sectors_on_track(t); ) {
+                            const uint8_t *index = sector_at(d, drive, t, k);
+                            size_t block = (size_t)(index - d->image[drive]) / 256;
+                            if (d->used[block]) break;
+                            d->used[block] = true; t = index[0]; k = index[1];
+                        }
+                }
             }
         }
         if (!directory[0]) break;
