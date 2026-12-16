@@ -13,7 +13,7 @@ typedef enum zb_drive_family {
     ZB_FAMILY_2040,       /* 2040 and 3040 with DOS 1 */
     ZB_FAMILY_4040,
     ZB_FAMILY_8050,
-    ZB_FAMILY_8250        /* 8250 and SFD-1001; also 8050 with DOS 2.7 */
+    ZB_FAMILY_8250        /* 8250 and SFD-1001 */
 } zb_drive_family;
 
 typedef struct zb_drive {
@@ -21,8 +21,11 @@ typedef struct zb_drive {
     int device;                    /* 8 to 30: which box on the bus */
     int unit;                      /* 0 or 1: which slot, in dual drives */
     zb_drive_family family;
-    const char *model;
+    char model[64];
+    int units, sides;              /* drives in the box, sides it uses; 0: not known */
     unsigned rom_signature;
+    char greeting[40];             /* how its DOS introduces itself, "" if not known */
+    char controller_rom[96];       /* version of the second processor's ROM, "" if not known */
     char status_text[64];          /* what the drive said last */
 } zb_drive;
 
@@ -33,7 +36,6 @@ enum { ZB_PATIENCE_SHORT_MS = 5000, ZB_PATIENCE_DISK_MS = 30000 };
 
 void zb_drive_init(zb_drive *drive, zb_adapter *adapter, int device, int unit);
 bool zb_drive_is_present(zb_drive *drive, zb_result *result);
-zb_result zb_drive_identify(zb_drive *drive);
 
 /* Sends a command on channel 15. A length of -1 means "up to the zero byte". */
 zb_result zb_drive_command(zb_drive *drive, const void *command, int length);
@@ -72,6 +74,7 @@ int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size);
 int zb_drive_is_write_protected(zb_drive *drive);
 /* One byte of the drive's memory, or a negative zb_result. */
 int zb_drive_read_memory_byte(zb_drive *drive, unsigned address);
+zb_result zb_drive_read_memory(zb_drive *drive, unsigned address, uint8_t *data, int length);
 zb_result zb_drive_write_memory(zb_drive *drive, unsigned address, const uint8_t *data, int length);
 
 /* Waits for a drive to come back after a reset. */

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef ZB_COMMON_H
 #define ZB_COMMON_H
-#include "drive.h"
+#include "drive_model.h"
 
 #ifndef ZOOMBLASTER_VERSION
 #define ZOOMBLASTER_VERSION "development"
@@ -25,6 +25,7 @@ bool zb_parse_number(const char *text, int low, int high, int *value);
 int zb_parse_common_option(common_options *o, const char *word, const char *value);
 
 /* Finds the drive and asks what it is. Returns -1 to carry on, or an exit code. */
+zb_result zb_show_details(zb_drive *drive, const char *indent);
 int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive);
 bool zb_ask_for_yes(const char *question);
 bool zb_file_exists(const char *filename);

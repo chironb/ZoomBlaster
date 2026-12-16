@@ -48,6 +48,23 @@ static void no_drives_hint(const zb_adapter *adapter)
 }
 
 
+/* Says everything there is to know about the drive itself. */
+zb_result zb_show_details(zb_drive *drive, const char *indent)
+{
+    zb_drive_details details;
+    zb_result result = zb_drive_examine(drive, &details);
+    if (drive->units) {
+        printf("%s%s", indent, drive->units == 2 ? "Two drives" : "One drive");
+        printf(drive->sides == 2 ? ", uses both sides of a disk\n" : ", uses one side of a disk\n");
+    }
+    if (drive->greeting[0]) printf("%sDOS: \"%s\"\n", indent, drive->greeting);
+    if (result == ZB_OK && details.rom[0]) printf("%sROM: %s\n", indent, details.rom);
+    if (details.controller[0]) printf("%sDisk controller ROM: %s\n", indent, details.controller);
+    if (!details.rom[0]) printf("%sROM signature: %04x\n", indent, drive->rom_signature);
+    fflush(stdout);
+    return result;
+}
+
 static int detect(zb_adapter *adapter)
 {
     int found = 0;
@@ -59,10 +76,10 @@ static int detect(zb_adapter *adapter)
             found++;
             result = zb_drive_identify(&drive);
             printf("Device %2d: %s", device, drive.model);
-            if (drive.family == ZB_FAMILY_UNKNOWN && result == ZB_OK) printf(" (ROM signature %04x)", drive.rom_signature);
             if (result != ZB_OK) printf(" (%s)", zb_result_text(result));
             putchar('\n');
             fflush(stdout);
+            if (result == ZB_OK) result = zb_show_details(&drive, "           ");
         }
         if (result == ZB_CANCELLED || result == ZB_GONE) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_GONE ? EXIT_FAILED : EXIT_CANCELLED; }
         if (adapter->needs_recovery && zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) return EXIT_FAILED;
@@ -102,6 +119,7 @@ int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
         if (result == ZB_OK) result = zb_drive_identify(drive);
     }
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
+    if (o->unit && drive->units == 1) { fprintf(stderr, "Device %d is a %s. It has only one drive, number 0, so leave out --drive 1.\n", o->device, drive->model); return EXIT_USAGE; }
     return -1;
 }
 

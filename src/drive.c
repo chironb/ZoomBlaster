@@ -1,5 +1,4 @@
 /* ZoomBlaster: talking to one drive in its own language, Commodore DOS.
- * The table of ROM signatures comes from OpenCBM's detect.c.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive.h"
 #include "log.h"
@@ -13,7 +12,7 @@ static const uint8_t UNLISTEN = 0x3f, UNTALK = 0x5f;
 void zb_drive_init(zb_drive *drive, zb_adapter *adapter, int device, int unit)
 {
     memset(drive, 0, sizeof *drive);
-    drive->adapter = adapter; drive->device = device; drive->unit = unit; drive->model = "unknown drive";
+    drive->adapter = adapter; drive->device = device; drive->unit = unit; strcpy(drive->model, "unknown drive");
 }
 
 static zb_result address(zb_drive *drive, int direction, int secondary, int timeout_ms)
@@ -35,7 +34,7 @@ static void settle(zb_drive *drive, const uint8_t *data, int length)
 {
     /* Plain commands never hold such a byte, so they need not wait. */
     if (!drive->adapter->is_ieee488) return;
-    for (int i = 0; i < length && i < 16; i++)
+    for (int i = 0; i < length; i++)
         if ((data[i] & 0x3f) == 0x3f) { drive->adapter->transport->sleep_ms(drive->adapter->transport, ZB_SETTLE_MS); return; }
 }
 
@@ -200,12 +199,20 @@ int zb_drive_read_memory_byte(zb_drive *drive, unsigned where)
     return got < 0 ? got : got == 1 ? value : ZB_DRIVE_SILENT;
 }
 
-static int read_memory_word(zb_drive *drive, unsigned where)
+/* The oldest DOS versions give one byte each time, however many are wanted. */
+zb_result zb_drive_read_memory(zb_drive *drive, unsigned where, uint8_t *data, int length)
 {
-    int low = zb_drive_read_memory_byte(drive, where), high;
-    if (low < 0) return low;
-    high = zb_drive_read_memory_byte(drive, where + 1);
-    return high < 0 ? high : low | high << 8;
+    while (length > 0) {
+        int size = length < 64 ? length : 64, got;
+        uint8_t command[6] = { 'M', '-', 'R', (uint8_t)where, (uint8_t)(where >> 8), (uint8_t)size };
+        zb_result result = zb_drive_command(drive, command, 6);
+        if (result != ZB_OK) return result;
+        got = zb_drive_read_text(drive, 15, data, size);
+        if (got < 0) return (zb_result)got;
+        if (!got) return ZB_DRIVE_SILENT;
+        data += got; where += (unsigned)got; length -= got;
+    }
+    return ZB_OK;
 }
 
 zb_result zb_drive_write_memory(zb_drive *drive, unsigned where, const uint8_t *data, int length)
@@ -267,37 +274,4 @@ int zb_drive_is_write_protected(zb_drive *drive)
     port = zb_drive_read_memory_byte(drive, 0x1c00);         /* bit 4: light falls through the notch */
     if (port < 0) return port;
     return !(port & 0x10);
-}
-
-zb_result zb_drive_identify(zb_drive *drive)
-{
-    static const struct { unsigned signature; zb_drive_family family; const char *model; } known[] = {
-        { 0xaaaa, ZB_FAMILY_1541, "1540 or 1541" }, { 0xf00f, ZB_FAMILY_1541, "1541-II" },
-        { 0xcd18, ZB_FAMILY_1541, "1541C" }, { 0x8085, ZB_FAMILY_1541, "1541 with JiffyDOS" },
-        { 0x10ca, ZB_FAMILY_1541, "1541 with DolphinDOS" }, { 0x6f10, ZB_FAMILY_1541, "1541 with SpeedDOS" },
-        { 0x2710, ZB_FAMILY_1541, "1541 with ProfessionalDOS" }, { 0xaeea, ZB_FAMILY_1541, "1541 with 64'er DOS" },
-        { 0x180d, ZB_FAMILY_1541, "1541 with Turbo Access" }, { 0x094c, ZB_FAMILY_1541, "1541 with Prologic DOS" },
-        { 0xfed7, ZB_FAMILY_157X, "1570" }, { 0x02ac, ZB_FAMILY_157X, "1571" }, { 0x01ba, ZB_FAMILY_1581, "1581" },
-        { 0xfeb6, ZB_FAMILY_2031, "2031" }, { 0x20f0, ZB_FAMILY_2040, "2040 (DOS 1)" }, { 0x32f0, ZB_FAMILY_2040, "3040 (DOS 1)" },
-        { 0xc320, ZB_FAMILY_4040, "4040" }, { 0x20f8, ZB_FAMILY_4040, "4040" }, { 0xf2e9, ZB_FAMILY_8050, "8050" },
-        { 0xc866, ZB_FAMILY_8250, "SFD-1001, 8250 or 8050 (DOS 2.7)" }, { 0xc611, ZB_FAMILY_8250, "SFD-1001, 8250 or 8050 (DOS 2.7)" },
-    };
-    int signature = read_memory_word(drive, 0xff40);
-    if (signature < 0) return (zb_result)signature;
-    if (signature == 0xaaaa) {
-        /* Only filler there. Plain 1541s have that, but so do the 8050, 8250
-         * and SFD-1001, so look at the interrupt vector as well. */
-        int vector = read_memory_word(drive, 0xfffe);
-        if (vector < 0) return (zb_result)vector;
-        if (vector != 0xfe67) signature = vector;
-    }
-    drive->rom_signature = (unsigned)signature;
-    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
-        if (known[i].signature == drive->rom_signature) { drive->family = known[i].family; drive->model = known[i].model; }
-    if (drive->rom_signature == 0x01ba && read_memory_word(drive, 0x8008) == 0x4446) drive->model = "CMD FD-2000 or FD-4000";
-    if (drive->adapter->is_ieee488 && (drive->family == ZB_FAMILY_1541 || drive->family == ZB_FAMILY_157X || drive->family == ZB_FAMILY_1581)) {
-        drive->family = ZB_FAMILY_UNKNOWN; drive->model = "unknown IEEE-488 drive";     /* those are serial drives */
-    }
-    zb_log("device %d: signature %04x, %s", drive->device, drive->rom_signature, drive->model);
-    return drive->adapter->needs_recovery ? ZB_TIMEOUT : ZB_OK;
 }

@@ -1,0 +1,83 @@
+; ZoomBlaster: works out the CRC-32 of a piece of ROM, inside the drive itself.
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; It fits in one 256-byte buffer, at any page, and uses no other memory. It runs
+; on the main processor of every Commodore drive ("M-E", ends with RTS), and as
+; a "jump" job on the second processor of the 8250 and SFD-1001. There it ends
+; the way Commodore's own format routine does: through the controller's "done"
+; vector at $FC02, with a result code in A.
+;
+; About 115 cycles for each byte: 2 seconds for the 16 KB of a 1541.
+
+.ifndef PAGE
+PAGE = $0300
+.endif
+        .org PAGE
+        jmp start
+first:  .byte $c0               ; first page to check
+pages:  .byte $40               ; how many pages
+crc:    .byte 0, 0, 0, 0        ; the answer, lowest byte first
+start:  lda #$ff
+        sta crc
+        sta crc+1
+        sta crc+2
+        sta crc+3
+        lda first
+        sta fetch+2
+        lda #0
+        sta fetch+1
+fetch:  lda $c000               ; the address is changed as it goes
+        eor crc
+        tay
+        and #$0f
+        tax
+        tya
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        lda crc+1
+        eor low0,x
+        eor high0,y
+        sta crc
+        lda crc+2
+        eor low1,x
+        eor high1,y
+        sta crc+1
+        lda crc+3
+        eor low2,x
+        eor high2,y
+        sta crc+2
+        lda low3,x
+        eor high3,y
+        sta crc+3
+        inc fetch+1
+        bne fetch
+        inc fetch+2
+        dec pages
+        bne fetch
+        lda #2                  ; for the controller: "finished", not "good sector"
+finish: rts                     ; or jmp ($fc02)
+        nop
+        nop
+
+; Tables for the low and the high half of a byte, made by the assembler.
+.macro table shift, byte_number
+    .repeat 16, i
+        c .set i << shift
+        .repeat 8
+            c .set ((c >> 1) & $7fffffff) ^ ((c & 1) * $edb88320)
+        .endrepeat
+        .byte (c >> (8 * byte_number)) & $ff
+    .endrepeat
+.endmacro
+low0:   table 0, 0
+low1:   table 0, 1
+low2:   table 0, 2
+low3:   table 0, 3
+high0:  table 4, 0
+high1:  table 4, 1
+high2:  table 4, 2
+high3:  table 4, 3
+        .assert * <= PAGE + 256, error, "too long"

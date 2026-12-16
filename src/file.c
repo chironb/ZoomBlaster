@@ -152,7 +152,7 @@ static session *session_open(zb_adapter *adapter, const options *o, int *exit_co
     s->started = now(s);
     s->transfer.drive = &s->drive;
     s->transfer.format = zb_format_usual_for(s->drive.family);
-    if (s->drive.family == ZB_FAMILY_157X && strcmp(s->drive.model, "1570")) s->transfer.format = zb_format_from_filename("1571.d71");
+    if (s->drive.family == ZB_FAMILY_157X && s->drive.sides == 2) s->transfer.format = zb_format_from_filename("1571.d71");
     s->transfer.allow_fast = !o->standard_speed; s->transfer.retries = o->retries; s->transfer.on_notice = show_notice;
     blocks = (size_t)zb_format_blocks(s->transfer.format);
     s->transfer.data = malloc(blocks * 256); s->transfer.codes = malloc(blocks);

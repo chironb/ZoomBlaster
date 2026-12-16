@@ -20,3 +20,21 @@ for name in turboread1541 turbowrite1541 s1 filewrite1541 s1w; do
     echo "};" >> "$temporary/out.h"
 done
 mv "$temporary/out.h" "$output"
+
+# This one can run at any page: the bytes that differ between two pages are the
+# ones to change.
+for page in 0300 4400; do
+    "${CA65:-ca65}" -D PAGE=\$$page -l "$temporary/$page.lst" -o "$temporary/$page.o" romcheck.a65
+    "${LD65:-ld65}" --target none -o "$temporary/$page.bin" "$temporary/$page.o"
+done
+{
+    echo "/* Made by drivecode/build.sh from romcheck.a65. Do not edit."
+    echo " * SPDX-License-Identifier: GPL-2.0-or-later */"
+    echo "#include <stdint.h>"
+    echo "static const uint8_t drivecode_romcheck[] = {"
+    od -An -v -tx1 "$temporary/0300.bin" | sed 's/ \([0-9a-f][0-9a-f]\)/0x\1,/g; s/^/    /'
+    echo "};"
+    echo "/* Where a page number is, counted from 0. Made for page \$03. */"
+    echo "static const uint8_t drivecode_romcheck_pages[] = { $(cmp -l "$temporary/0300.bin" "$temporary/4400.bin" | awk '{ printf "%d, ", $1 - 1 }')};"
+    echo "enum { ROMCHECK_FIRST = 3, ROMCHECK_COUNT = 4, ROMCHECK_ANSWER = 5, ROMCHECK_FINISH = 0x$(awk '/finish:/ { print substr($1, 5) }' "$temporary/0300.lst") };"
+} > ../src/drivecode_romcheck.h

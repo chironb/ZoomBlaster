@@ -18,8 +18,79 @@ void drive_ieee_power_on(drive_ieee *d)
     d->lines = 0; d->data = 0; d->listening = d->talking = d->frozen = d->secondary_expected = d->opening = false;
     d->entry = NULL; d->file_channel = d->reading_channel = -1;
     d->command_length = d->open_length = 0; d->accept_state = d->talk_state = 0;
-    d->busy_until_us = d->now_us + 900000;
-    set_status(d, 73, "CBM DOS V2.7 8250", 0, 0);
+    d->busy_until_us = d->now_us + 900000; d->job_done_us = 0;
+    memset(d->memory, 0, 0xc000);
+    for (int i = 0; i < 0x400; i++) d->memory[0x1000 + i] = 0xaa;
+    d->memory[0x1003] = 1; d->memory[0x10ac] = (uint8_t)d->sides; d->memory[0x10ea] = 1;
+    set_status(d, 73, d->rom_magic == 0xf2e9 ? "CBM DOS V2.5 8050" : "CBM DOS V2.7 8250", 0, 0);
+}
+
+/* ---- memory, and programs running in it ---- */
+static uint32_t crc_bytes(uint32_t crc, const uint8_t *data, size_t size)
+{
+    while (size--) { crc ^= *data++; for (int i = 0; i < 8; i++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320u : 0); }
+    return crc;
+}
+
+/* Changes the four bytes at `at` so that the whole has the wanted checksum. The
+ * real ROMs belong to Commodore, so the simulator makes do with look-alikes. */
+static void give_checksum(uint8_t *data, size_t size, size_t at, uint32_t wanted)
+{
+    uint32_t state = ~wanted, before = crc_bytes(0xffffffffu, data, at);
+    for (size_t i = size; i-- > at; ) {                          /* walk backwards */
+        for (int bit = 0; bit < 8; bit++) state = state & 0x80000000u ? (state ^ 0xedb88320u) << 1 | 1 : state << 1;
+        if (i >= at + 4) state ^= data[i];
+    }
+    state ^= before;
+    for (int i = 0; i < 4; i++) data[at + (size_t)i] = (uint8_t)(state >> (8 * i));
+}
+
+enum { CONTROLLER_DONE = 0xfd00 };
+
+void drive_ieee_make_roms(drive_ieee *d)
+{
+    uint8_t *rom = d->memory + 0xc000;
+    memset(rom, 0xaa, 0x4000);
+    if (d->rom_magic != 0xf2e9) memcpy(rom + 0x2f93, "\xc3" "BM DOS V2.\xb7t\xc4RIVE", 17);
+    rom[0x3ffe] = (uint8_t)d->rom_magic; rom[0x3fff] = (uint8_t)(d->rom_magic >> 8);
+    give_checksum(rom, 0x2000, 0x100, d->dos_checksums[0]);
+    give_checksum(rom + 0x2000, 0x2000, 0x100, d->dos_checksums[1]);
+    for (int i = 0; i < 2048; i++) d->controller_rom[i] = (uint8_t)(i * 7 + (i >> 8));
+    memcpy(d->controller_rom + 0x400, "\x10\xfc\x00\xfd", 4);
+    if (d->controller_rom_size) give_checksum(d->controller_rom + 2048 - d->controller_rom_size, d->controller_rom_size, 0x700 - (2048 - d->controller_rom_size), d->controller_checksum);
+}
+
+static uint8_t dos_read(void *owner, uint16_t address) { return ((drive_ieee *)owner)->memory[address]; }
+static void dos_write(void *owner, uint16_t address, uint8_t value) { if (address < 0xc000) ((drive_ieee *)owner)->memory[address] = value; }
+/* 1 KB of the shared memory at a time, in the DOS's view at $1000, $2000, ... */
+static uint8_t *controller_place(drive_ieee *d, uint16_t address)
+{
+    address &= 0x1fff;                                          /* a 6504 has no more address lines */
+    if (address < 0x200) return d->controller_page_0 + address;
+    if (address >= 0x400 && address < 0x1400) return d->memory + (((address - 0x400) >> 10) + 1) * 0x1000 + (address & 0x3ff);
+    return address >= 0x1800 ? d->controller_rom + (address & 0x7ff) : NULL;
+}
+static uint8_t controller_read(void *owner, uint16_t address) { uint8_t *at = controller_place(owner, address); return at ? *at : 0xff; }
+static void controller_write(void *owner, uint16_t address, uint8_t value) { uint8_t *at = controller_place(owner, address); if (at && (address & 0x1fff) < 0x1400) *at = value; }
+
+/* Runs until it jumps or returns to `end`; returns how long that took. */
+static uint64_t run_program(drive_ieee *d, bool controller, uint16_t from, uint16_t end)
+{
+    memset(&d->cpu, 0, sizeof d->cpu);
+    d->cpu.owner = d; d->cpu.read = controller ? controller_read : dos_read; d->cpu.write = controller ? controller_write : dos_write;
+    d->cpu.stack_pointer = 0x3d; d->cpu.program_counter = from;
+    d->cpu.write(d, 0x13e, (uint8_t)(end - 1)); d->cpu.write(d, 0x13f, (uint8_t)((end - 1) >> 8));
+    while (d->cpu.program_counter != end) {
+        cpu6502_step(&d->cpu);
+        if (d->cpu.cycles > 20000000) { d->frozen = true; break; }
+    }
+    return d->cpu.cycles;
+}
+
+static void start_job(drive_ieee *d, uint8_t job)
+{
+    if (job == 0xd0) { d->job_done_us = d->now_us + run_program(d, true, 0x500, CONTROLLER_DONE); d->job_answer = d->cpu.a; d->memory[0x1003] = job; }
+    else if (job == 0xb1) { d->job_done_us = d->now_us + (d->drives == 1 ? 200 : 900000); d->job_answer = 3; }
 }
 
 static void read_block(drive_ieee *d, int drive, int track, int sector)
@@ -274,15 +345,13 @@ static void run_command(drive_ieee *d)
     char *text = (char *)d->command;
     int a, b, c, e;
     d->command[d->command_length < 63 ? d->command_length : 63] = 0;
-    while (d->command_length && text[d->command_length - 1] == '\r') text[--d->command_length] = 0;
+    while (d->command_length && text[d->command_length - 1] == '\r' && memcmp(text, "M-W", 3)) text[--d->command_length] = 0;
     if (d->command_length >= 5 && !memcmp(text, "M-R", 3)) {
         uint16_t address = (uint16_t)(d->command[3] | d->command[4] << 8);
         int count = d->command_length > 5 && !d->one_byte_only ? d->command[5] : 1;
+        if (d->job_done_us && d->now_us >= d->job_done_us) { d->job_done_us = 0; d->memory[0x1003] = d->job_answer; }
         d->status_length = (size_t)count < sizeof d->status ? (size_t)count : sizeof d->status;
-        for (int i = 0; i < count && i < (int)sizeof d->status; i++) {
-            uint16_t at = (uint16_t)(address + i);
-            d->status[i] = at == 0xfffe ? (uint8_t)d->rom_magic : at == 0xffff ? (uint8_t)(d->rom_magic >> 8) : 0xaa;
-        }
+        for (int i = 0; i < count && i < (int)sizeof d->status; i++) d->status[i] = d->memory[(uint16_t)(address + i)];
         d->status_position = 0; d->status_is_memory = true;
     } else if (sscanf(text, "U1:%d %d %d %d", &a, &b, &c, &e) == 4 || sscanf(text, "U1 %d %d %d %d", &a, &b, &c, &e) == 4) {
         read_block(d, b, c, e);
@@ -294,6 +363,13 @@ static void run_command(drive_ieee *d)
         format_disk(d, text[1] == '1', strchr(text, ':') + 1);
     } else if (d->command_length == 8 && !memcmp(text, "M-W\x0c\0\x02", 6)) {
         d->device_number = d->command[6] & 31;
+    } else if (d->command_length > 6 && !memcmp(text, "M-W", 3)) {
+        uint16_t address = (uint16_t)(d->command[3] | d->command[4] << 8);
+        for (int i = 0; i < d->command[5] && i + 6 < (int)d->command_length; i++) dos_write(d, (uint16_t)(address + i), d->command[6 + i]);
+        if (address == 0x1003) start_job(d, d->command[6]);
+    } else if (d->command_length >= 5 && !memcmp(text, "M-E", 3)) {
+        d->busy_until_us = d->now_us + run_program(d, false, (uint16_t)(d->command[3] | d->command[4] << 8), 0xc200);
+        set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'R' && strchr(text, '=') && strchr(strchr(text, '='), ':')) {
         uint8_t *new_name = d->command + 3, *equals = (uint8_t *)strchr(text, '='), *old_name = (uint8_t *)strchr((char *)equals, ':') + 1, *entry;
         size_t new_length = (size_t)(equals - new_name), old_length = d->command_length - (size_t)(old_name - d->command);

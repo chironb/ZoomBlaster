@@ -169,7 +169,8 @@ static int show_info(zb_drive *drive)
     zb_result result;
     int protected_disk = zb_drive_is_write_protected(drive);
     if (protected_disk < 0) return stopped(drive, (zb_result)protected_disk);
-    printf("ROM signature: %04x\n", drive->rom_signature);
+    result = zb_show_details(drive, "");
+    if (result != ZB_OK) return stopped(drive, result);
     result = zb_read_disk_title(drive, &title, true);
     if (result == ZB_OK) printf("Disk: \"%s\" (ID %s), %d blocks free\n", title.name, title.id, title.blocks_free);
     else if (result == ZB_DRIVE_ERROR) printf("Disk: none, or not readable (%s)\n", drive->status_text);

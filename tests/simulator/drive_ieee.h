@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef ZB_DRIVE_IEEE_H
 #define ZB_DRIVE_IEEE_H
+#include "cpu6502.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +15,11 @@ enum { IEEE_LINE_NDAC = 1, IEEE_LINE_NRFD = 2, IEEE_LINE_ATN = 4, IEEE_LINE_IFC 
 typedef struct drive_ieee {
     int device_number, drives, sides;
     uint16_t rom_magic;            /* interrupt vector at $FFFE; $FF40 is filler, as on the real drives */
+    uint32_t dos_checksums[2], controller_checksum;   /* of the ROMs it pretends to have */
+    size_t controller_rom_size;
+    uint8_t memory[65536], controller_rom[2048], controller_page_0[512];
+    cpu6502 cpu;
+    uint64_t job_done_us; uint8_t job_answer;
     uint8_t *image[2];
     const uint8_t *errors[2];
     /* what the drive puts on the bus */
@@ -47,6 +53,8 @@ typedef struct drive_ieee {
     uint64_t blocks_read, freeze_at_block;
 } drive_ieee;
 
+/* Once, before power on: fills the ROMs with something that has those checksums. */
+void drive_ieee_make_roms(drive_ieee *drive);
 void drive_ieee_power_on(drive_ieee *drive);
 void drive_ieee_run(drive_ieee *drive, uint64_t now_us, uint8_t host_lines, uint8_t host_data);
 #endif

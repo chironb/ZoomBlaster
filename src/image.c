@@ -226,7 +226,7 @@ static int format_disk(zb_adapter *adapter, const options *o)
     printf("Device %d: %s\n", o->common.device, drive.model);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) return exit_code;
-    sides = o->sides ? o->sides : !strcmp(drive.model, "1570") ? 1 : 2;
+    sides = o->sides ? o->sides : drive.sides == 1 ? 1 : 2;
     exit_code = do_format(&drive, o, name, o->quick ? NULL : id, o->quick ? before.id : id, sides, &seconds, &after);
     if (exit_code >= 0) return exit_code;
     printf("Done: \"%s\" (ID %s), %d blocks free (%lu:%02lu)\n", after.name, after.id, after.blocks_free, seconds / 60, seconds % 60);
