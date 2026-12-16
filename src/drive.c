@@ -74,21 +74,22 @@ int zb_drive_status(zb_drive *drive, int timeout_ms)
 {
     zb_transport *transport = drive->adapter->transport;
     uint64_t give_up = transport->now_ms(transport) + (uint64_t)timeout_ms;
-    int got;
     drive->status_text[0] = 0;
-    do {
-        /* A busy IEEE-488 drive may answer with nothing at all for a while. */
-        got = receive_from(drive, 15, (uint8_t *)drive->status_text, (int)sizeof drive->status_text - 1, timeout_ms);
+    for (;;) {
+        /* A busy IEEE-488 drive may answer with nothing, or with the end of an
+         * older message, for a while. Then ask again. */
+        int got = receive_from(drive, 15, (uint8_t *)drive->status_text, (int)sizeof drive->status_text - 1, timeout_ms);
         if (got < 0) return got;
-    } while (got == 0 && transport->now_ms(transport) < give_up);
-    if (got == 0) return ZB_DRIVE_SILENT;
-    drive->status_text[got] = 0;
-    while (got > 0 && (unsigned char)drive->status_text[got - 1] < 32) drive->status_text[--got] = 0;
-    if (got < 2 || !isdigit((unsigned char)drive->status_text[0]) || !isdigit((unsigned char)drive->status_text[1])) {
-        zb_log("that is not a status message");
-        return ZB_DRIVE_SILENT;
+        drive->status_text[got] = 0;
+        while (got > 0 && (unsigned char)drive->status_text[got - 1] < 32) drive->status_text[--got] = 0;
+        if (got >= 2 && isdigit((unsigned char)drive->status_text[0]) && isdigit((unsigned char)drive->status_text[1]))
+            return atoi(drive->status_text);
+        if (got) zb_log("that is not a status message");
+        if (transport->now_ms(transport) >= give_up) return ZB_DRIVE_SILENT;
+        if (zb_cancel_requested) return ZB_CANCELLED;
+        transport->sleep_ms(transport, 50);
+        if (zb_on_wait) zb_on_wait();
     }
-    return atoi(drive->status_text);
 }
 
 zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length)
@@ -96,6 +97,26 @@ zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int
     int got = receive_from(drive, channel, data, length, ZB_PATIENCE_SHORT_MS);
     if (got < 0) return (zb_result)got;
     return got == length ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
+int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size)
+{
+    /* One TALK for all of it: the adapter's reads end early at the last byte. */
+    zb_result result = address(drive, BUS_TALK, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
+    int total = 0;
+    if (result != ZB_OK) return result;
+    while (total < size) {
+        int wanted = size - total < 256 ? size - total : 256, last;
+        int got = zb_bus_read(drive->adapter, data + total, wanted, ZB_PATIENCE_DISK_MS);
+        if (got < 0) return got;
+        total += got;
+        if (got < wanted) break;
+        last = zb_bus_was_last(drive->adapter);
+        if (last < 0) return last;
+        if (last) break;
+    }
+    result = release(drive, UNTALK);
+    return result == ZB_OK ? total : (int)result;
 }
 
 static int read_memory_byte(zb_drive *drive, unsigned where)
@@ -166,6 +187,15 @@ zb_result zb_drive_wait_until_ready(zb_drive *drive, int timeout_ms)
         transport->sleep_ms(transport, 200);
         if (zb_cancel_requested) return ZB_CANCELLED;
     }
+}
+
+int zb_drive_is_write_protected(zb_drive *drive)
+{
+    int port;
+    if (drive->family != ZB_FAMILY_1541 && drive->family != ZB_FAMILY_157X) return 0;
+    port = read_memory_byte(drive, 0x1c00);         /* bit 4: light falls through the notch */
+    if (port < 0) return port;
+    return !(port & 0x10);
 }
 
 zb_result zb_drive_identify(zb_drive *drive)

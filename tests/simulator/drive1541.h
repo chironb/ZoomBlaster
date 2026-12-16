@@ -32,12 +32,18 @@ typedef struct drive1541 {
     bool in_sync;
     bool held_in_reset;
     uint64_t resets;
+    bool write_protected;
+    uint64_t bytes_written;
 } drive1541;
 
 bool drive1541_load_rom(drive1541 *drive, const char *filename);
 void drive1541_power_on(drive1541 *drive, int device_number);
 /* error_codes may be NULL; otherwise one D64-style error byte per sector. */
 void drive1541_insert_disk(drive1541 *drive, const uint8_t *image, const uint8_t *error_codes);
+/* The raw disk, as it lies under the head: every track with its length. */
+bool drive1541_save_raw(const drive1541 *drive, const char *filename);
+bool drive1541_load_raw(drive1541 *drive, const char *filename);
+void drive1541_insert_blank(drive1541 *drive);
 void drive1541_run_until(drive1541 *drive, uint64_t cycle);
 void drive1541_set_host_wires(drive1541 *drive, uint8_t wires);
 uint8_t drive1541_wires(const drive1541 *drive);

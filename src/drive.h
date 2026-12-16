@@ -42,6 +42,11 @@ int zb_drive_status(zb_drive *drive, int timeout_ms);
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name);
 zb_result zb_drive_close(zb_drive *drive, int channel);
 zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length);
+/* Reads until the drive says that was all, or the space is full. Returns how
+ * many bytes came, or a negative zb_result. */
+int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size);
+/* 1: the disk is write protected, 0: it is not, or this drive cannot tell us. */
+int zb_drive_is_write_protected(zb_drive *drive);
 zb_result zb_drive_write_memory(zb_drive *drive, unsigned address, const uint8_t *data, int length);
 
 /* Waits for a drive to come back after a reset. */

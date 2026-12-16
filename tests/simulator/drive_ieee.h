@@ -14,7 +14,7 @@ enum { IEEE_LINE_NDAC = 1, IEEE_LINE_NRFD = 2, IEEE_LINE_ATN = 4, IEEE_LINE_IFC 
 typedef struct drive_ieee {
     int device_number, drives, sides;
     uint16_t rom_magic;            /* interrupt vector at $FFFE; $FF40 is filler, as on the real drives */
-    const uint8_t *image[2];
+    uint8_t *image[2];
     const uint8_t *errors[2];
     /* what the drive puts on the bus */
     uint8_t lines, data;
@@ -31,6 +31,9 @@ typedef struct drive_ieee {
     bool status_is_memory;
     uint8_t buffer[256];
     size_t buffer_position;
+    bool blank, write_protected;
+    uint8_t listing[128];
+    size_t listing_length;
     uint64_t job_delay_us;         /* time the DOS needs before it starts looking for a sector */
     int last_track;
     uint64_t blocks_read, freeze_at_block;

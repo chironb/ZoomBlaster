@@ -31,6 +31,7 @@ zb_result zb_adapter_reset_drives(zb_adapter *adapter);
  * negative result the adapter must be recovered before anything else. */
 int zb_bus_write(zb_adapter *adapter, bool attention, bool talk, const uint8_t *data, int length, int timeout_ms);
 int zb_bus_read(zb_adapter *adapter, uint8_t *data, int length, int timeout_ms);
+int zb_bus_was_last(zb_adapter *adapter);      /* did the talker say that was its last byte? */
 int zb_bus_poll(zb_adapter *adapter);
 int zb_bus_wait(zb_adapter *adapter, int wire, bool pulled, int timeout_ms);
 int zb_bus_set_release(zb_adapter *adapter, int set, int release);

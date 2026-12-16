@@ -2,7 +2,7 @@
  *
  * Simulates the processor, both 6522 chips, the head stepper and a spinning
  * disk, closely enough for the original DOS and for uploaded fast-copy code.
- * Reading only: the simulated head never writes.
+ * Writing works byte by byte, which is enough for the DOS to format a disk.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive1541.h"
 #include <stdio.h>
@@ -125,7 +125,7 @@ static uint8_t drive_read(void *owner, uint16_t address)
     if (address < 0x0800) return d->ram[address];
     if ((address & 0xfc00) == 0x1800) return via_read(&d->serial_via, address & 15, 0xff, serial_pins_b(d));
     if ((address & 0xfc00) == 0x1c00) {
-        uint8_t pins_b = (uint8_t)(0x10 | (d->in_sync ? 0 : 0x80));
+        uint8_t pins_b = (uint8_t)((d->write_protected ? 0 : 0x10) | (d->in_sync ? 0 : 0x80));
         return via_read(&d->disk_via, address & 15, d->data_latch, pins_b);
     }
     return (uint8_t)(address >> 8);
@@ -153,8 +153,9 @@ static void drive_write(void *owner, uint16_t address, uint8_t value)
 static void spin(drive1541 *d, int cycles)
 {
     uint8_t motor_on = d->disk_via.port_b & 0x04, byte;
-    const uint8_t *track = d->track_data[d->half_track];
+    uint8_t *track = d->track_data[d->half_track];
     size_t length = d->track_length[d->half_track];
+    bool writing = (d->disk_via.control_peripheral & 0xe0) == 0xc0;
     if (!motor_on) return;
     d->byte_countdown -= cycles;
     while (d->byte_countdown <= 0) {
@@ -162,11 +163,12 @@ static void spin(drive1541 *d, int cycles)
         d->byte_countdown += 32 - 2 * zone;
         if (track) {
             d->head_position = (d->head_position + 1) % length;
+            if (writing) { track[d->head_position] = d->disk_via.port_a & d->disk_via.direction_a; d->bytes_written++; }
             byte = track[d->head_position];
         } else {
             byte = 0x55;                                  /* unformatted: no sync marks */
         }
-        d->in_sync = byte == 0xff && d->previous_byte == 0xff;
+        d->in_sync = !writing && byte == 0xff && d->previous_byte == 0xff;
         d->previous_byte = byte;
         if (!d->in_sync) {
             d->data_latch = byte;
@@ -258,4 +260,44 @@ void drive1541_insert_disk(drive1541 *d, const uint8_t *image, const uint8_t *er
         d->track_data[track * 2] = buffer;
         d->track_length[track * 2] = length;
     }
+}
+
+static const size_t zone_track_length[4] = {6250, 6666, 7142, 7692};
+
+void drive1541_insert_blank(drive1541 *d)
+{
+    for (int track = 1; track <= 41; track++) {
+        size_t length = zone_track_length[speed_zone(track)];
+        free(d->track_data[track * 2]);
+        d->track_data[track * 2] = malloc(length);
+        memset(d->track_data[track * 2], 0x55, length);
+        d->track_length[track * 2] = length;
+    }
+}
+
+bool drive1541_save_raw(const drive1541 *d, const char *filename)
+{
+    FILE *file = fopen(filename, "wb");
+    bool good = file != NULL;
+    for (int i = 0; good && i < 84; i++) {
+        uint32_t length = (uint32_t)d->track_length[i];
+        good = fwrite(&length, 4, 1, file) == 1 && fwrite(d->track_data[i], 1, length, file) == length;
+    }
+    if (file && fclose(file)) good = false;
+    return good;
+}
+
+bool drive1541_load_raw(drive1541 *d, const char *filename)
+{
+    FILE *file = fopen(filename, "rb");
+    bool good = file != NULL;
+    for (int i = 0; good && i < 84; i++) {
+        uint32_t length = 0;
+        good = fread(&length, 4, 1, file) == 1 && length < 20000;
+        if (!good || !length) continue;
+        d->track_data[i] = malloc(length); d->track_length[i] = length;
+        good = fread(d->track_data[i], 1, length, file) == length;
+    }
+    if (file) fclose(file);
+    return good;
 }

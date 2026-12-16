@@ -46,6 +46,50 @@ static void read_block(drive_ieee *d, int drive, int track, int sector)
     else set_status(d, text[error & 15].code, text[error & 15].text, track, sector);
 }
 
+/* Like the real thing: a full format fills the disk and takes 2.5 minutes, a
+ * quick one needs an ID that is already there and only renews the directory. */
+static void format_disk(drive_ieee *d, int drive, char *name)
+{
+    char *comma = strchr(name, ',');
+    uint8_t *header, id[2];
+    size_t size = d->sides == 2 ? 1066496 : 533248, blocks = 0;
+    if (drive >= d->drives || !d->image[drive]) { set_status(d, 74, "DRIVE NOT READY", 0, 0); return; }
+    if (d->write_protected) { d->busy_until_us = d->now_us + 2000000; set_status(d, 26, "WRITE PROTECT ON", 0, 0); return; }
+    if (!comma && d->blank) { d->busy_until_us = d->now_us + 3000000; set_status(d, 21, "READ ERROR", 39, 0); return; }
+    for (int t = 1; t < 39; t++) blocks += (size_t)sectors_on_track(t);
+    header = d->image[drive] + 256 * blocks;
+    memcpy(id, comma ? (uint8_t *)comma + 1 : header + 24, 2);
+    if (comma) { *comma = 0; memset(d->image[drive], 0, size); }
+    memset(header, 0, 512);
+    header[0] = 38; header[2] = 'C';
+    memset(header + 6, 0xa0, 27); memcpy(header + 6, name, strlen(name) < 16 ? strlen(name) : 16);
+    memcpy(header + 24, id, 2); header[27] = '2'; header[28] = 'C';
+    header[256 + 1] = 0xff;
+    d->blank = false;
+    d->busy_until_us = d->now_us + (comma ? 150000000ull : 4000000ull);
+    set_status(d, 0, " OK", 0, 0);
+}
+
+static void list_directory(drive_ieee *d, int drive)
+{
+    size_t blocks = 0, n;
+    const uint8_t *header;
+    uint8_t *out = d->listing;
+    d->listing_length = 0; d->buffer_position = 0;
+    d->busy_until_us = d->now_us + 300000;
+    if (drive >= d->drives || !d->image[drive]) { set_status(d, 74, "DRIVE NOT READY", 0, 0); return; }
+    if (d->blank) { d->busy_until_us = d->now_us + 3000000; set_status(d, 21, "READ ERROR", 39, 0); return; }
+    for (int t = 1; t < 39; t++) blocks += (size_t)sectors_on_track(t);
+    header = d->image[drive] + 256 * blocks;
+    memcpy(out, "\x01\x04\x01\x01", 4); out[4] = (uint8_t)drive; out[5] = 0; out[6] = 0x12; out[7] = '"';
+    for (int i = 0; i < 16; i++) out[8 + i] = header[6 + i] == 0xa0 ? ' ' : header[6 + i];
+    out[24] = '"'; out[25] = ' '; memcpy(out + 26, header + 24, 5); out[28] = ' '; out[31] = 0;
+    memcpy(out + 32, "\x01\x01\x25\x10", 4);                   /* 4133 */
+    memcpy(out + 36, "BLOCKS FREE.             \0\0\0", 28); n = 64;
+    d->listing_length = n;
+    set_status(d, 0, " OK", 0, 0);
+}
+
 static void run_command(drive_ieee *d)
 {
     char *text = (char *)d->command;
@@ -65,10 +109,13 @@ static void run_command(drive_ieee *d)
         read_block(d, b, c, e);
     } else if (sscanf(text, "B-P:%d %d", &a, &b) == 2 || sscanf(text, "B-P %d %d", &a, &b) == 2) {
         d->buffer_position = (size_t)(b & 255); set_status(d, 0, " OK", 0, 0);
+    } else if (text[0] == 'N' && strchr(text, ':')) {
+        format_disk(d, text[1] == '1', strchr(text, ':') + 1);
     } else if (text[0] == 'I') {
         int drive = text[1] == '1';
         d->busy_until_us = d->now_us + 1000000;
         if (drive >= d->drives || !d->image[drive]) set_status(d, 74, "DRIVE NOT READY", 0, 0);
+        else if (d->blank) set_status(d, 21, "READ ERROR", 39, 0);
         else set_status(d, 0, " OK", 0, 0);
     } else if (!strncmp(text, "UJ", 2) || !strncmp(text, "UI", 2)) {
         drive_ieee_power_on(d);
@@ -82,7 +129,8 @@ static void finish_listening(drive_ieee *d)
 {
     if (!d->listening) return;
     d->listening = false;
-    if (d->opening) { d->opening = false; set_status(d, d->open_length && d->open_name[0] == '#' ? 0 : 33, d->open_length && d->open_name[0] == '#' ? " OK" : "SYNTAX ERROR", 0, 0); }
+    if (d->opening && d->open_length && d->open_name[0] == '$') { d->opening = false; list_directory(d, d->open_length > 1 && d->open_name[1] == '1'); }
+    else if (d->opening) { d->opening = false; set_status(d, d->open_length && d->open_name[0] == '#' ? 0 : 33, d->open_length && d->open_name[0] == '#' ? " OK" : "SYNTAX ERROR", 0, 0); }
     else if (d->channel == 15 && d->command_length) run_command(d);
 }
 
@@ -115,6 +163,11 @@ static bool next_byte(drive_ieee *d, uint8_t *byte, bool *last)
         *last = d->status_position + 1 >= d->status_length;
         return true;
     }
+    if (d->channel == 0) {
+        if (d->buffer_position >= d->listing_length) return false;
+        *byte = d->listing[d->buffer_position]; *last = d->buffer_position + 1 >= d->listing_length;
+        return true;
+    }
     *byte = d->buffer[d->buffer_position];
     *last = d->buffer_position == 255;
     return true;
@@ -123,6 +176,7 @@ static bool next_byte(drive_ieee *d, uint8_t *byte, bool *last)
 static void byte_taken(drive_ieee *d)
 {
     if (d->channel == 15) { if (++d->status_position >= d->status_length) set_status(d, 0, " OK", 0, 0); }
+    else if (d->channel == 0) d->buffer_position++;
     else d->buffer_position = (d->buffer_position + 1) & 255;
 }
 
@@ -159,7 +213,7 @@ void drive_ieee_run(drive_ieee *d, uint64_t now, uint8_t host, uint8_t host_data
         uint8_t byte; bool last;
         d->lines = 0;
         if (now < d->busy_until_us || (host & IEEE_LINE_NRFD) || !(host & IEEE_LINE_NDAC)) return;
-        next_byte(d, &byte, &last);
+        if (!next_byte(d, &byte, &last)) return;
         d->data = byte; d->lines = last ? IEEE_LINE_EOI : 0;
         d->talk_state = 1; d->next_step_us = now + 10;
         break; }

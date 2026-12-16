@@ -6,7 +6,7 @@ A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other s
 
 ZoomBlaster turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
-> **This is an early version.** So far it can only read disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+> **This is an early version.** So far it can read and format disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
 
 ## What you need
 
@@ -27,6 +27,10 @@ Read a disk in drive 8:
 
     .\image read --device 8 mydisk.d64
 
+Format a disk. **This erases everything on it.** ZoomBlaster shows you the disk's name and asks first:
+
+    .\image format --device 8 --name "MY DISK"
+
 If the ZoomFloppy is stuck, free it without unplugging anything:
 
     .\image reset
@@ -34,6 +38,18 @@ If the ZoomFloppy is stuck, free it without unplugging anything:
 See all the options:
 
     .\image --help
+
+## Formatting
+
+A new disk needs a full format. A 1541 takes about a minute and a half, an SFD-1001 about two and a half. The whole disk is written again.
+
+A disk that this kind of drive has formatted before can be emptied in a few seconds:
+
+    .\image format --device 8 --name "MY DISK" --quick
+
+A quick format only makes a new, empty directory. It does not check the disk, so use a full format if the disk may be bad.
+
+When the drive is done, ZoomBlaster reads the new directory back to make sure it is really there.
 
 ## Which file name to use
 

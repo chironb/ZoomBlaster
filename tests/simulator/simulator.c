@@ -308,6 +308,7 @@ static bool run_until_news(uint64_t deadline)
         swapcontext(&host_context, &firmware_context);
         running_firmware = false;
         if (cancel_at && clock_ticks >= cancel_at * TICKS_PER_US) { zb_cancel_requested = 1; cancel_at = 0; }
+        if (zb_on_wait) zb_on_wait();
         if (zb_cancel_requested && !control_pending && !control_done) return false;
     }
     return host_has_news();
@@ -369,6 +370,13 @@ static uint64_t sim_now_ms(zb_transport *t) { (void)t; return clock_ticks / TICK
 
 static void sim_close(zb_transport *t)
 {
+    const char *save = getenv("ZB_SIM_SAVE");
+    if (save && drive_kind == DRIVE_1541 && !drive1541_save_raw(&simulated_1541, save)) fail("cannot save the disk");
+    if (save && drive_kind == DRIVE_IEEE) {
+        FILE *file = fopen(save, "wb");
+        size_t size = ieee_drive.sides == 2 ? 1066496 : 533248;
+        if (!file || fwrite(ieee_drive.image[0], 1, size, file) != size || fclose(file)) fail("cannot save the disk");
+    }
     if (getenv("ZB_SIM_STATS"))
         fprintf(stderr, "simulator: %.1f s of simulated time, %u drive resets\n", (double)clock_ticks / TICKS_PER_US / 1e6, (unsigned)simulated_1541.resets);
     free(t);
@@ -421,10 +429,15 @@ static void scene(void)
     if (drive_kind == DRIVE_1541) {
         if (!drive1541_load_rom(&simulated_1541, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 16 KB 1541 DOS ROM file");
         drive1541_power_on(&simulated_1541, device);
-        if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors);
+        if (disk && strstr(disk, ".raw")) { if (!drive1541_load_raw(&simulated_1541, disk)) fail("cannot read the raw disk"); }
+        else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors);
+        else if (getenv("ZB_SIM_BLANK")) drive1541_insert_blank(&simulated_1541);
+        simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
     } else if (drive_kind == DRIVE_IEEE) {
         if (disk) ieee_drive.image[0] = load(disk, size);
         if (second) ieee_drive.image[1] = load(second, size);
+        if (getenv("ZB_SIM_BLANK")) { ieee_drive.blank = true; ieee_drive.image[0] = calloc(1, size); }
+        ieee_drive.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
         ieee_drive.errors[0] = errors;
         drive_ieee_power_on(&ieee_drive);
     }

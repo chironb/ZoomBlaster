@@ -197,6 +197,7 @@ int zb_fast_write(zb_adapter *adapter, const uint8_t *data, int length, int time
     return result < 0 ? failed(adapter, "fast write", result) : result;
 }
 
+int zb_bus_was_last(zb_adapter *adapter) { return simple_command(adapter, COMMAND_GET_EOI, 0, 0, QUICK_TIMEOUT_MS); }
 int zb_bus_poll(zb_adapter *adapter) { return simple_command(adapter, COMMAND_POLL, 0, 0, QUICK_TIMEOUT_MS); }
 int zb_bus_wait(zb_adapter *adapter, int wire, bool pulled, int timeout_ms) { return simple_command(adapter, COMMAND_WAIT, (uint8_t)wire, pulled, timeout_ms); }
 int zb_bus_set_release(zb_adapter *adapter, int set, int release) { return simple_command(adapter, COMMAND_SET_RELEASE, (uint8_t)set, (uint8_t)release, QUICK_TIMEOUT_MS); }

@@ -46,4 +46,7 @@ zb_transport *zb_transport_open(int adapter_number, zb_result *result);
 
 /* Set by Ctrl+C; every wait notices it promptly. */
 extern volatile int zb_cancel_requested;
+
+/* If set, called several times a second during long waits, to show progress. */
+extern void (*zb_on_wait)(void);
 #endif

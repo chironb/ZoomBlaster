@@ -43,12 +43,13 @@ def test(name, rom=False):
     return add
 
 class Run:
-    def __init__(self, name, arguments, output=None, **settings):
+    def __init__(self, name, arguments, output=None, answer=None, **settings):
         self.path = os.path.join(folder, "".join(c if c.isalnum() else "_" for c in name) + "_" + output) if output else None
         environment = {k: v for k, v in os.environ.items() if not k.startswith("ZB_SIM")}
         environment.update({"ZB_SIM_STATS": "1", "ZB_SIM_ROM": options.rom or ""})
         environment.update({"ZB_SIM_" + key.upper(): str(value) for key, value in settings.items()})
-        result = subprocess.run([program] + arguments + ([self.path] if output else []), env=environment, capture_output=True, text=True, timeout=1500, cwd=folder)
+        if answer is not None: environment["ZB_TEST_ANSWERS"] = "1"
+        result = subprocess.run([program] + arguments + ([self.path] if output else []), env=environment, capture_output=True, text=True, input=answer or "", timeout=1500, cwd=folder)
         self.code, self.text = result.returncode, result.stdout + result.stderr
     def image(self): return open(self.path, "rb").read()
     def partial(self): return open(self.path + ".partial", "rb").read()
@@ -181,6 +182,64 @@ def _(n):
     for words in (["read"], ["read", "x.txt"], ["read", "--device", "x", "a.d64"], ["read", "--device"], ["frobnicate"], ["read", "a.d64", "b.d64"], ["read", "--frob", "a.d64"], ["read", "--drive", "8", "a.d64"], ["detect", "a"], []):
         r = Run(n, words, drive="none"); check(r, r.code == 2, f"refuse {words}")
     r = Run(n, ["--help"]); check(r, r.code == 0 and "image read --device 8 mydisk.d64" in r.text, "help")
+
+# ---- formatting ----
+def saved(n): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + "_saved.raw")
+def formatted(r, title, free): check(r, r.code == 0 and f'Done: "{title}"' in r.text and f"{free} blocks free" in r.text, "format it")
+def refused(r, words, code=3): check(r, r.code == code and words in r.text and "Done" not in r.text, "explain: " + words)
+
+@test("1541 format a new disk, read it, quick format it", rom=True)
+def _(n):
+    # The real DOS formats a disk that was never formatted. It must then read
+    # perfectly, with a proper directory.
+    disk, again = saved(n), saved(n + "2")
+    formatted(Run(n, ["format", "--name", "my disk", "--id", "a1", "--force"], blank=1, save=disk), "MY DISK", 664)
+    r = Run(n, ["read"], "a.d64", disk=disk)
+    check(r, r.code == 0, "read it"); image = r.image(); start = d64_block(18, 0) * 256
+    check(r, image[start:start + 4] == b"\x12\x01\x41\x00" and image[start + 0x90:start + 0xa7] == b"MY DISK" + b"\xa0" * 11 + b"A1\xa02A", "proper directory")
+    r = Run(n, ["format", "--name", "second", "--quick", "--force"], disk=disk, save=again)
+    formatted(r, "SECOND", 664); check(r, 'called "MY DISK" (ID A1)' in r.text and "(ID A1), 664" in r.text, "show the old name, keep the ID")
+    r = Run(n, ["read"], "b.d64", disk=again); check(r, r.code == 0 and b"SECOND" in r.image(), "read it again")
+@test("1541 format a disk with an unreadable directory", rom=True)
+def _(n): formatted(Run(n, ["format", "--name", "REPAIRED", "--force"], disk=D64, errors="18:0:5"), "REPAIRED", 664)
+@test("1541 quick format needs a formatted disk", rom=True)
+def _(n): refused(Run(n, ["format", "--name", "X", "--quick", "--force"], blank=1), "leave out --quick")
+@test("1541 format protected disk", rom=True)
+def _(n):
+    for extra in [], ["--quick"]: refused(Run(n, ["format", "--name", "X", "--force"] + extra, disk=D64, protected=1), "write protected")
+@test("1541 format without a disk", rom=True)
+def _(n): refused(Run(n, ["format", "--name", "X", "--force"]), "with the door closed")
+@test("1541 format cancel", rom=True)
+def _(n): r = Run(n, ["format", "--name", "X", "--force"], disk=D64, cancel_ms=30000); refused(r, "only partly formatted", 4); check(r, "1 drive resets" in r.text, "stop the drive")
+@test("1541 format unplugged", rom=True)
+def _(n): refused(Run(n, ["format", "--name", "X", "--force"], disk=D64, unplug_ms=30000), "disappeared from USB")
+@test("SFD-1001 format a new disk")
+def _(n):
+    disk = saved(n)
+    r = Run(n, ["format", "--device", "11", "--name", "sfd test", "--id", "s1", "--force"], drive="sfd1001", device=11, blank=1, save=disk)
+    formatted(r, "SFD TEST", 4133); check(r, "(ID S1)" in r.text, "use the ID")
+    perfect(Run(n, ["read", "--device", "11"], "a.d82", drive="sfd1001", device=11, disk=disk), open(disk, "rb").read())
+@test("SFD-1001 quick format")
+def _(n): r = Run(n, ["format", "--name", "QUICK", "--quick", "--force"], drive="sfd1001", disk=D82); formatted(r, "QUICK", 4133); check(r, "(0:0" in r.text, "be quick")
+@test("SFD-1001 quick format needs a formatted disk")
+def _(n): refused(Run(n, ["format", "--name", "X", "--quick", "--force"], drive="sfd1001", blank=1), "leave out --quick")
+@test("SFD-1001 format protected disk")
+def _(n): refused(Run(n, ["format", "--name", "X", "--force"], drive="sfd1001", disk=D82, protected=1), "write protected")
+@test("8250 format drive 1")
+def _(n): formatted(Run(n, ["format", "--name", "SECOND", "--drive", "1", "--force"], drive="8250", disk1=D82), "SECOND", 4133)
+@test("format asks first")
+def _(n):
+    common = dict(drive="sfd1001", disk=D82)
+    refused(Run(n, ["format", "--name", "X"], **common), "needs your permission", 2)
+    for answer, go in ("yes\n", True), ("no\n", False), ("\n", False), ("", False), ("y\n", False):
+        r = Run(n, ["format", "--name", "X", "--quick"], answer=answer, **common)
+        check(r, "ERASES EVERYTHING" in r.text and (r.code == 0 if go else r.code == 4 and "Nothing was erased" in r.text), "obey " + repr(answer))
+@test("format checks what was typed")
+def _(n):
+    for arguments, words in (["--name", "A,B"], "may only have"), (["--name", "12345678901234567"], "up to 16"), (["--name", ""], "is empty"), ([], "give the disk a name"), \
+            (["--name", "A", "--id", "123"], "exactly 2"), (["--name", "A", "--id", "1,"], "may only have"), (["--name", "A", "--id", "12", "--quick"], "keeps the disk's old ID"), (["--name", "A", "file.d64"], ""):
+        refused(Run(n, ["format", "--force"] + arguments, drive="sfd1001", disk=D82), words, 2)
+
 
 def run_one(entry):
     name, rom, function = entry

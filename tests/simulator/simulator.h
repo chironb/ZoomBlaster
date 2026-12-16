@@ -7,6 +7,10 @@
  *   ZB_SIM_DRIVE          1541 (default), sfd1001, 8050, 8250 or none
  *   ZB_SIM_ROM            file with the 1541's 16 KB DOS ROM
  *   ZB_SIM_DISK           disk image in the drive (ZB_SIM_DISK1: second drive)
+ *   ZB_SIM_BLANK          a disk that was never formatted, instead of an image
+ *   ZB_SIM_PROTECTED      the disk is write protected
+ *   ZB_SIM_SAVE           save the disk here at the end (1541: raw; use a name
+ *                         ending in .raw, which ZB_SIM_DISK can load again)
  *   ZB_SIM_ERRORS         list of track:sector:code, e.g. "17:3:5,20:1:4"
  *   ZB_SIM_DEVICE         device number, default 8
  *   ZB_SIM_FREEZE_MS      the drive locks up at this time, until it is reset
