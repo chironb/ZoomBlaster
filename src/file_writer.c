@@ -56,13 +56,32 @@ typedef struct sending { zb_drive *drive; int channel; const zb_new_file *file; 
 
 static void count_block(const sending *s, size_t sent) { if (s->on_block) s->on_block(s->context, zb_blocks_needed(sent)); }
 
+/* One block of 254 bytes to an IEEE-488 drive. The drive writes a block when it
+ * gets the first byte of the next one, and is not quite ready again right after
+ * that (see ZB_SETTLE_MS in drive.h). On a real SFD-1001, a $FF at that moment
+ * made the rest of the file vanish, and the drive reported 00, OK. So the first
+ * two bytes go one at a time, with a pause after each. The adapter always keeps
+ * the last byte it was given until the next one comes: the first pause falls
+ * before byte 0 is sent, the second one after. */
+static zb_result send_ieee_block(zb_drive *drive, const uint8_t *data, int size)
+{
+    int at = 0;
+    zb_result result = ZB_OK;
+    for (; result == ZB_OK && at < 2 && at < size; at++) {
+        result = zb_drive_send(drive, data + at, 1);
+        if (result == ZB_OK) result = zb_drive_let_settle(drive);
+    }
+    return result == ZB_OK && at < size ? zb_drive_send(drive, data + at, size - at) : result;
+}
+
 /* Everything as one long message. ZB_DRIVE_SILENT: the drive stopped taking it. */
 static zb_result send_standard(const sending *s)
 {
     zb_result result = zb_drive_start_sending(s->drive, s->channel), ending;
     for (size_t at = 0; result == ZB_OK && at < s->file->size && !zb_cancel_requested; at += BLOCK) {
         size_t size = s->file->size - at < BLOCK ? s->file->size - at : BLOCK;
-        result = zb_drive_send(s->drive, s->file->data + at, (int)size);
+        result = s->drive->adapter->is_ieee488 ? send_ieee_block(s->drive, s->file->data + at, (int)size)
+                                               : zb_drive_send(s->drive, s->file->data + at, (int)size);
         if (result == ZB_OK) count_block(s, at + size);
     }
     if (s->drive->adapter->needs_recovery) return result;

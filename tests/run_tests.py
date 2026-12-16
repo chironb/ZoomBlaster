@@ -397,7 +397,7 @@ def intact(n, kind, drive, device, disk, names=CONTENT):
 def _(kind, drive, device, n):
     disk = prepared(kind, True)
     r = File(n, ["list", *device], disk=disk, **drive); check(r, r.code == 0 and '"TEST DISK" (ID AB)' in r.text and "5 files" in r.text and '60  "BIG GAME"' in r.text and "USR" in r.text, "list")
-    check(r, ("4022" if kind == "sfd" else "578") + " blocks free" in r.text, "free space")
+    check(r, ("4047" if kind == "sfd" else "578") + " blocks free" in r.text, "free space")
     r = intact(n, kind, drive, device, disk); check(r, r.code == 0 and "5 files copied" in r.text, "perfect")
 @both("write at standard speed")
 def _(kind, drive, device, n):
@@ -415,7 +415,7 @@ def _(kind, drive, device, n):
     for when in (9000, 14000):
         r = File(n, ["write", *device, *CONTENT], disk=prepared(kind, False), save=disk, cancel_ms=when, **drive)
         check(r, r.code == 4 and "removed from the disk" in r.text and "0 drive resets" in r.text, f"stop cleanly at {when}")
-        r = File(n, ["list", *device], disk=disk, **drive); check(r, "0 files" in r.text and ("4108" if kind == "sfd" else "664") + " blocks free" in r.text, "nothing left behind")
+        r = File(n, ["list", *device], disk=disk, **drive); check(r, "0 files" in r.text and ("4133" if kind == "sfd" else "664") + " blocks free" in r.text, "nothing left behind")
 @both("jam while reading")
 def _(kind, drive, device, n):
     r = intact(n, kind, {**drive, "freeze_ms": 9000}, device, prepared(kind, True)); check(r, r.code == 0 and "got stuck 1 time" in r.text, "recover")
@@ -440,7 +440,7 @@ def _(kind, drive, device, n):
     r = File(n, ["delete", *device, "*", "--force"], disk=prepared(kind, True), protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text and "0 files deleted" in r.text or "Nothing was deleted" in r.text, "explain")
 @both("disk too small")
 def _(kind, drive, device, n):
-    big = os.path.join(folder, f"huge{kind}.prg"); open(big, "wb").write(bytes((4109 if kind == "sfd" else 665) * 254))
+    big = os.path.join(folder, f"huge{kind}.prg"); open(big, "wb").write(bytes((4134 if kind == "sfd" else 665) * 254))
     r = File(n, ["write", *device, big], disk=prepared(kind, False), **drive); check(r, r.code == 3 and "does not fit" in r.text, "say so before writing")
 @both("no disk")
 def _(kind, drive, device, n):
@@ -468,6 +468,10 @@ def _(n):
     r = files(lambda d, s: (d.__setitem__(s, 200), d.__setitem__(s + 1, 1))); check(r, r.code == 1 and "Part of the directory" in r.text, "directory leads nowhere")
     locked = altered(n, lambda d, s: entry(d, s, 0, 2, 0xc2)); r = File(n, ["delete", "--device", "11", "--force", "*"], disk=locked, **SFD); check(r, r.code == 1 and "is locked" in r.text and "4 files deleted" in r.text, "locked")
     star = altered(n, lambda d, s: entry(d, s, 0, 5, ord("*"))); r = File(n, ["delete", "--device", "11", "--force", "?ig game"], disk=star, **SFD); check(r, r.code == 1 and "special characters" in r.text and "Nothing was deleted" in r.text, "a name that would delete everything")
+@test("file: bytes that an SFD-1001 trips over")
+def _(n):
+    path = os.path.join(folder, "shaky.prg"); data = b"".join(b"\x3f\xff\x7f\xbf\xff\x3f" + generator.randbytes(248) for _ in range(40)) + b"\x3f"; open(path, "wb").write(data)
+    r = File(n, ["write", "--device", "11", path, "--log", path + ".log"], disk=prepared("sfd", False), shaky=100, **SFD); check(r, r.code == 0 and "Writing again" not in r.text and "matches" in r.text, "right the first time")
 @test("file: bad sector while reading")
 def _(n):
     out = tempfile.mkdtemp(dir=folder); r = File(n, ["read", "--device", "11", "*", "--to", out], disk=prepared("sfd", True), errors="37:15:5", **SFD)

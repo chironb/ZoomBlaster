@@ -25,7 +25,7 @@ typedef struct drive_ieee {
     int channel, accept_state, talk_state;
     bool secondary_expected, opening;
     /* A real SFD-1001 is shaky just after ATN: see ZB_SETTLE_MS in src/drive.h. */
-    uint64_t attention_ended_us;
+    uint64_t attention_ended_us;   /* or since it was busy with a file */
     unsigned shaky_percent, dice;
     uint8_t command[64], open_name[64];
     size_t command_length, open_length;
@@ -42,7 +42,7 @@ typedef struct drive_ieee {
     /* a file being written */
     uint8_t *entry, file_block[254];
     int entry_drive, file_track, file_sector, file_count, file_blocks;
-    bool used[4166], file_full;
+    bool used[4166], file_full, file_deaf;
     uint64_t blocks_read, freeze_at_block;
 } drive_ieee;
 

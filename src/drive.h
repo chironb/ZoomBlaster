@@ -48,7 +48,7 @@ zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int
  * their six lowest bits set ($3F, $7F, $BF, $FF) may get lost or changed, and
  * $3F, which is also the bus command "unlisten", makes the drive hang up. A
  * short pause prevents all of that. */
-enum { ZB_SETTLE_MS = 15 };
+enum { ZB_SETTLE_MS = 15, ZB_REST_MS = 5 };
 
 /* Fills the buffer behind a "#" channel with 256 bytes. */
 zb_result zb_drive_fill_buffer(zb_drive *drive, int channel, const uint8_t *data);
@@ -61,6 +61,9 @@ int zb_drive_offer_block(zb_drive *drive, int channel, const uint8_t *data, int 
 zb_result zb_drive_start_sending(zb_drive *drive, int channel);
 zb_result zb_drive_send(zb_drive *drive, const uint8_t *data, int length);
 zb_result zb_drive_end_sending(zb_drive *drive);
+/* IEEE-488 only: waits until the drive is ready to take more. A drive that has
+ * just been busy needs the same short pause as one that was just addressed. */
+zb_result zb_drive_let_settle(zb_drive *drive);
 
 /* Reads until the drive says that was all, or the space is full. Returns how
  * many bytes came, or a negative zb_result. */

@@ -104,6 +104,10 @@ static int find_used(drive_ieee *d, int drive)
 {
     int free_blocks = 0;
     memset(d->used, 0, sizeof d->used);
+    for (int s = 0; s < 29; s++) {                               /* the directory, and four sectors for the free space map */
+        d->used[(sector_at(d, drive, 39, s) - d->image[drive]) / 256] = true;
+        if (s < 12 && s % 3 == 0) d->used[(sector_at(d, drive, 38, s) - d->image[drive]) / 256] = true;
+    }
     for (int s = 1; s < 29; s++) {
         uint8_t *directory = sector_at(d, drive, 39, s);
         for (int at = 0; at < 256; at += 32) {
@@ -118,15 +122,14 @@ static int find_used(drive_ieee *d, int drive)
         }
         if (!directory[0]) break;
     }
-    for (int t = 1, block = 0; t <= 77 * d->sides; t++) for (int s = 0; s < sectors_on_track(t); s++, block++) free_blocks += !d->used[block] && t != 38 && t != 39;
+    for (int t = 1, block = 0; t <= 77 * d->sides; t++) for (int s = 0; s < sectors_on_track(t); s++, block++) free_blocks += !d->used[block];
     return free_blocks;
 }
 
 static bool next_free(drive_ieee *d, int drive, int *track, int *sector)
 {
     for (int step = 0; step < 77 * d->sides; step++) {
-        int t = step < 37 ? 37 - step : step + 3;
-        if (t > 77 * d->sides) break;
+        int t = step < 38 ? 38 - step : step + 1;
         for (int i = 0; i < sectors_on_track(t); i++) {
             int s = (*sector + 5 + i) % sectors_on_track(t);
             size_t block = (size_t)(sector_at(d, drive, t, s) - d->image[drive]) / 256;
@@ -170,7 +173,7 @@ static void open_file(drive_ieee *d)
     memcpy(d->entry + 5, name, (size_t)(comma - name));
     d->entry[2] = comma[1] == 'S' ? 1 : comma[1] == 'U' ? 3 : 2;
     d->entry[3] = (uint8_t)d->file_track; d->entry[4] = (uint8_t)d->file_sector;
-    d->entry_drive = drive; d->file_count = 0; d->file_blocks = 0; d->file_full = false;
+    d->entry_drive = drive; d->file_count = 0; d->file_blocks = 0; d->file_full = d->file_deaf = false;
     set_status(d, 0, " OK", 0, 0);
 }
 
@@ -185,7 +188,7 @@ static void save_file_block(drive_ieee *d, bool last)
     out[0] = (uint8_t)next_track; out[1] = (uint8_t)(last ? d->file_count + 1 : next_sector);
     if (spoiled) out[100] ^= 0xff;
     d->file_track = next_track; d->file_sector = next_sector; d->file_count = 0; d->file_blocks++;
-    d->busy_until_us = d->now_us + 300000;
+    d->busy_until_us = d->attention_ended_us = d->now_us + 300000;
 }
 
 static void close_file(drive_ieee *d)
@@ -314,6 +317,9 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
     if ((byte & 0x3f) == 0x3f && d->now_us < d->attention_ended_us + 3000) {
         d->dice = d->dice * 1103515245u + 12345u;
         if ((d->dice >> 16) % 100 < d->shaky_percent) {
+            /* Seen on a real SFD-1001: the rest of the file was taken without a
+             * word of complaint, and went nowhere. */
+            if (d->entry && d->channel == 2) { d->file_deaf = true; return; }
             if (byte == 0x3f) { finish_listening(d); return; }      /* taken for UNLISTEN */
             if (byte == 0xbf) return;                               /* lost */
             byte &= 0xf8;                                           /* misread */
@@ -322,7 +328,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
     if (d->opening) { if (d->open_length < sizeof d->open_name) d->open_name[d->open_length++] = byte; }
     else if (d->channel == 15) { if (d->command_length < 60) d->command[d->command_length++] = byte; }
     else if (d->channel == 2 && d->entry) {
-        if (d->file_full) return;
+        if (d->file_full || d->file_deaf) return;
         if (d->file_count == 254) save_file_block(d, false);
         if (d->entry && !d->file_full) d->file_block[d->file_count++] = byte;
     } else if (d->channel == 2) { d->buffer[d->buffer_position] = byte; d->buffer_position = (d->buffer_position + 1) & 255; }

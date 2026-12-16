@@ -102,6 +102,22 @@ zb_result zb_drive_send(zb_drive *drive, const uint8_t *data, int length)
     return accepted < 0 ? (zb_result)accepted : accepted == length ? ZB_OK : ZB_DRIVE_SILENT;
 }
 
+zb_result zb_drive_let_settle(zb_drive *drive)
+{
+    zb_transport *transport = drive->adapter->transport;
+    uint64_t give_up = transport->now_ms(transport) + ZB_PATIENCE_DISK_MS;
+    for (;;) {
+        int lines = zb_bus_poll(drive->adapter);
+        if (lines < 0) return (zb_result)lines;
+        if (!(lines & ZB_LINE_NRFD)) break;             /* "not ready for data" */
+        if (zb_cancel_now) return ZB_CANCELLED;
+        if (transport->now_ms(transport) >= give_up) { drive->adapter->needs_recovery = true; return ZB_DRIVE_SILENT; }
+        transport->sleep_ms(transport, 2);
+    }
+    transport->sleep_ms(transport, ZB_REST_MS);
+    return ZB_OK;
+}
+
 zb_result zb_drive_end_sending(zb_drive *drive) { return release(drive, UNLISTEN); }
 
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
