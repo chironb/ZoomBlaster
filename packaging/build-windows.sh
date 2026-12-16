@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Windows version on Linux: one .exe that needs nothing else.
+# Builds the Windows version on Linux: programs that need nothing else.
 # Needs git, cmake, autoconf, automake, libtool and mingw-w64.
 set -e
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ cmake -S "$root" -B "$work/cmake" -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER
 cmake --build "$work/cmake"
 package="$work/ZoomBlaster"
 rm -rf "$package"; mkdir -p "$package"
-$host-strip -o "$package/image.exe" "$work/cmake/image.exe"
+for program in image file; do $host-strip -o "$package/$program.exe" "$work/cmake/$program.exe"; done
 cp "$root/README.md" "$root/LICENSE" "$root/CREDITS.md" "$package/"
 cp "$work/libusb/COPYING" "$package/LICENSE-libusb.txt"
 echo "Finished: $package"

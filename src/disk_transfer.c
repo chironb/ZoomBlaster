@@ -195,7 +195,7 @@ static zb_result do_sector(zb_disk_transfer *r, int track, int sector, bool *fas
     for (int jams_here = 0;;) {
         zb_result result;
         int code = ZB_SECTOR_OK;
-        if (zb_cancel_requested) return ZB_CANCELLED;
+        if (zb_cancel_now) return ZB_CANCELLED;
         /* The DOS looks at whichever sector header passes first. If that one
          * has a foreign disk ID, it blames the sector it was asked for, healthy
          * or not. Asking again at another moment tells the two apart. */
@@ -226,10 +226,10 @@ static zb_result do_sector(zb_disk_transfer *r, int track, int sector, bool *fas
  * the last one has been sent. A sector that is just missed costs a whole turn
  * of the disk. The serial drives' numbers were measured on the simulated 1541,
  * plus a little margin. IEEE-488 drives are tuned while reading; see below. */
-enum { TURN_MS = 200, FIRST_GAP_MS = 104, LONGEST_GAP_MS = 185, GAP_TOO_SHORT_MS = 20, SMALLEST_GAP_MS = 40 };
+enum { TURN_MS = 200, FIRST_GAP_MS = 124, LONGEST_GAP_MS = 185, GAP_TOO_SHORT_MS = 20, SMALLEST_GAP_MS = 40 };
 
 /* A real SFD-1001 needs more than 110 ms for writing. */
-static const int write_gaps[] = { 150, 165, 180, 130 };
+static const int write_gaps[] = { 150, 165, 180 };
 
 static int interleave_for(const zb_disk_transfer *r, bool fast, int sectors)
 {
@@ -326,17 +326,24 @@ static zb_result finish_job(zb_disk_transfer *r)
     return result;
 }
 
-/* Gets the drive ready for a job and goes over the disk once. *fast becomes
- * false if fast transfer turns out not to work. */
-static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bool only_bad, bool first_time)
+/* Gets the drive ready for a job. *fast becomes false if fast transfer turns
+ * out not to work. */
+static zb_result start_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bool first_time)
 {
     zb_result result = finish_job(r);
     r->job = job;
-    if (r->on_job) r->on_job(r, job, only_bad);
-    r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
     if (result == ZB_OK) result = prepare_drive(r, *fast, first_time);
     if (is_jam(result)) { zb_log("JAM while getting ready: %s", zb_result_text(result)); result = unstick(r, *fast); }
     if (result == ZB_STUCK && *fast) { *fast = false; r->jams_in_a_row = 0; result = unstick(r, false); }
+    return result;
+}
+
+static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bool only_bad, bool first_time)
+{
+    zb_result result;
+    if (r->on_job) r->on_job(r, job, only_bad);
+    r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
+    result = start_job(r, job, fast, first_time);
     return result == ZB_OK ? do_tracks(r, fast, only_bad) : result;
 }
 
@@ -411,4 +418,45 @@ zb_result zb_write_disk(zb_disk_transfer *r)
     }
     leave_drive(r, result);
     return result;
+}
+
+/* ---- single sectors ---- */
+zb_result zb_start_sectors(zb_disk_transfer *r)
+{
+    start_transfer(r, can_be_fast(r));
+    memset(r->data, 0, 256 * (size_t)zb_format_blocks(r->format));
+    r->fast_now = r->used_fast;
+    return start_job(r, ZB_JOB_READ, &r->fast_now, true);
+}
+
+zb_result zb_need_sector(zb_disk_transfer *r, int track, int sector)
+{
+    uint8_t *code = &r->codes[zb_format_block(r->format, track, sector)];
+    zb_result result;
+    if (*code != ZB_SECTOR_UNREAD) return ZB_OK;
+    for (int attempt = 0; attempt <= r->retries; attempt++) {
+        if (attempt == 1 && r->fast_now) {            /* let the drive's own DOS have a go at it */
+            r->fast_now = false;
+            if ((result = start_job(r, ZB_JOB_READ, &r->fast_now, false)) != ZB_OK) return result;
+        }
+        result = do_sector(r, track, sector, &r->fast_now);
+        if (result != ZB_OK || *code == ZB_SECTOR_OK) return result;
+    }
+    return ZB_OK;
+}
+
+zb_result zb_end_sectors(zb_disk_transfer *r, zb_result result) { leave_drive(r, result); return result; }
+
+zb_result zb_write_one_sector(zb_disk_transfer *r, int track, int sector)
+{
+    const uint8_t *code = &r->codes[zb_format_block(r->format, track, sector)];
+    bool fast = false;
+    zb_result result;
+    r->fast_running = r->channel_open = false; r->jams_in_a_row = 0;
+    result = start_job(r, ZB_JOB_WRITE, &fast, false);
+    if (result == ZB_OK) result = do_sector(r, track, sector, &fast);
+    if (result == ZB_OK && *code == ZB_SECTOR_OK) result = start_job(r, ZB_JOB_COMPARE, &fast, false);
+    if (result == ZB_OK && *code == ZB_SECTOR_OK) result = do_sector(r, track, sector, &fast);
+    leave_drive(r, result);
+    return result != ZB_OK ? result : *code == ZB_SECTOR_OK ? ZB_OK : ZB_DRIVE_ERROR;
 }

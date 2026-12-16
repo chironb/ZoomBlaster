@@ -3,10 +3,24 @@
 #include "system.h"
 #include "transport.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 volatile int zb_cancel_requested;
+bool zb_cancel_postponed;
 void (*zb_on_wait)(void);
+
+bool zb_system_is_folder(const char *name) { struct stat about; return stat(name, &about) == 0 && (about.st_mode & S_IFMT) == S_IFDIR; }
+
+static char **add_file(char **list, int *count, const char *name)
+{
+    char **longer = realloc(list, ((size_t)*count + 1) * sizeof *list), *copy = malloc(strlen(name) + 1);
+    if (!longer || !copy) { free(copy); return longer ? longer : list; }
+    longer[(*count)++] = strcpy(copy, name);
+    return longer;
+}
+static char **one_file(const char *name, int *count) { return add_file(NULL, count, name); }
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,6 +29,10 @@ void (*zb_on_wait)(void);
 #include <mmsystem.h>
 
 static volatile LONG finished;
+
+/* Stops the C library from turning "*" into the names of files on the PC
+ * before main even starts. Here it may well mean the files on the disk. */
+int _dowildcard = 0;
 
 static BOOL WINAPI on_console_event(DWORD event)
 {
@@ -67,9 +85,32 @@ int zb_system_stuck_programs(char *names, int size, bool end_them)
     CloseHandle(list);
     return count;
 }
+
+char **zb_system_find_files(const char *pattern, int *count)
+{
+    const char *end = pattern + strlen(pattern);
+    size_t folder;
+    char **found = NULL;
+    WIN32_FIND_DATAA entry;
+    HANDLE search;
+    *count = 0;
+    if (!strpbrk(pattern, "*?")) return one_file(pattern, count);
+    while (end > pattern && end[-1] != '\\' && end[-1] != '/' && end[-1] != ':') end--;
+    folder = (size_t)(end - pattern);
+    search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE) return NULL;
+    do {
+        char name[1200];
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || folder + strlen(entry.cFileName) >= sizeof name) continue;
+        memcpy(name, pattern, folder); strcpy(name + folder, entry.cFileName);
+        found = add_file(found, count, name);
+    } while (FindNextFileA(search, &entry));
+    FindClose(search);
+    return found;
+}
 #else
+#include <glob.h>
 #include <signal.h>
-#include <stdlib.h>
 #include <unistd.h>
 
 static void on_signal(int number) { (void)number; zb_cancel_requested = 1; }
@@ -84,4 +125,15 @@ bool zb_system_is_screen(void) { return isatty(1); }
 bool zb_system_can_ask(void) { return getenv("ZB_TEST_ANSWERS") || (isatty(0) && isatty(1)); }
 bool zb_system_replace_file(const char *from, const char *to) { return rename(from, to) == 0; }
 int zb_system_stuck_programs(char *names, int size, bool end_them) { (void)size; (void)end_them; names[0] = 0; return 0; }
+char **zb_system_find_files(const char *pattern, int *count)
+{
+    char **found = NULL;
+    glob_t matches;
+    *count = 0;
+    if (!strpbrk(pattern, "*?")) return one_file(pattern, count);
+    if (!glob(pattern, 0, NULL, &matches))
+        for (size_t i = 0; i < matches.gl_pathc; i++) if (!zb_system_is_folder(matches.gl_pathv[i])) found = add_file(found, count, matches.gl_pathv[i]);
+    globfree(&matches);
+    return found;
+}
 #endif

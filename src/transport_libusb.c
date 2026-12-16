@@ -69,7 +69,7 @@ static int bulk(zb_transport *t, uint8_t endpoint, uint8_t *data, int length, in
     uint64_t give_up = now() + (uint64_t)timeout_ms;
     int finished = 0, reason = 0, result;
 
-    if (zb_cancel_requested) return ZB_CANCELLED;
+    if (zb_cancel_now) return ZB_CANCELLED;
     transfer = libusb_alloc_transfer(0);
     if (!transfer) return ZB_OUT_OF_MEMORY;
     libusb_fill_bulk_transfer(transfer, usb->device, endpoint, data, length, transfer_finished, &finished, 0);
@@ -81,7 +81,7 @@ static int bulk(zb_transport *t, uint8_t endpoint, uint8_t *data, int length, in
         if (result < 0 && result != LIBUSB_ERROR_INTERRUPTED) { zb_log("libusb events: %s", libusb_error_name(result)); if (!reason) { reason = ZB_USB_ERROR; libusb_cancel_transfer(transfer); } }
         if (finished || reason) continue;
         if (zb_on_wait) zb_on_wait();
-        if (zb_cancel_requested) reason = ZB_CANCELLED;
+        if (zb_cancel_now) reason = ZB_CANCELLED;
         else if (now() >= give_up) reason = ZB_TIMEOUT;
         if (reason) libusb_cancel_transfer(transfer);
     }

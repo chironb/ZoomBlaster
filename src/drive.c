@@ -84,10 +84,25 @@ zb_result zb_drive_fill_buffer(zb_drive *drive, int channel, const uint8_t *data
             if (attempt > 1) zb_log("AGAIN: first byte %02x, the drive took the data at try %d", data[0], attempt);
             return ZB_OK;
         }
-        if (zb_cancel_requested) return ZB_CANCELLED;
+        if (zb_cancel_now) return ZB_CANCELLED;
     }
     return ZB_DRIVE_SILENT;
 }
+
+zb_result zb_drive_start_sending(zb_drive *drive, int channel)
+{
+    zb_result result = address(drive, BUS_LISTEN, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
+    if (result == ZB_OK && drive->adapter->is_ieee488) drive->adapter->transport->sleep_ms(drive->adapter->transport, ZB_SETTLE_MS);
+    return result;
+}
+
+zb_result zb_drive_send(zb_drive *drive, const uint8_t *data, int length)
+{
+    int accepted = zb_bus_write(drive->adapter, false, false, data, length, ZB_PATIENCE_DISK_MS);
+    return accepted < 0 ? (zb_result)accepted : accepted == length ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
+zb_result zb_drive_end_sending(zb_drive *drive) { return release(drive, UNLISTEN); }
 
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
 { return send_to(drive, BUS_OPEN | channel, (const uint8_t *)name, (int)strlen(name)); }
@@ -126,7 +141,7 @@ int zb_drive_status(zb_drive *drive, int timeout_ms)
             return atoi(drive->status_text);
         if (got) zb_log("that is not a status message");
         if (transport->now_ms(transport) >= give_up) return ZB_DRIVE_SILENT;
-        if (zb_cancel_requested) return ZB_CANCELLED;
+        if (zb_cancel_now) return ZB_CANCELLED;
         transport->sleep_ms(transport, 50);
         if (zb_on_wait) zb_on_wait();
     }
@@ -159,7 +174,7 @@ int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size)
     return result == ZB_OK ? total : (int)result;
 }
 
-static int read_memory_byte(zb_drive *drive, unsigned where)
+int zb_drive_read_memory_byte(zb_drive *drive, unsigned where)
 {
     uint8_t command[6] = { 'M', '-', 'R', (uint8_t)where, (uint8_t)(where >> 8), 1 }, value = 0;
     zb_result result = zb_drive_command(drive, command, 6);
@@ -171,9 +186,9 @@ static int read_memory_byte(zb_drive *drive, unsigned where)
 
 static int read_memory_word(zb_drive *drive, unsigned where)
 {
-    int low = read_memory_byte(drive, where), high;
+    int low = zb_drive_read_memory_byte(drive, where), high;
     if (low < 0) return low;
-    high = read_memory_byte(drive, where + 1);
+    high = zb_drive_read_memory_byte(drive, where + 1);
     return high < 0 ? high : low | high << 8;
 }
 
@@ -225,7 +240,7 @@ zb_result zb_drive_wait_until_ready(zb_drive *drive, int timeout_ms)
         if (result != ZB_OK && result != ZB_DRIVE_SILENT) return result;
         if (transport->now_ms(transport) >= give_up) return ZB_DRIVE_SILENT;
         transport->sleep_ms(transport, 200);
-        if (zb_cancel_requested) return ZB_CANCELLED;
+        if (zb_cancel_now) return ZB_CANCELLED;
     }
 }
 
@@ -233,7 +248,7 @@ int zb_drive_is_write_protected(zb_drive *drive)
 {
     int port;
     if (drive->family != ZB_FAMILY_1541 && drive->family != ZB_FAMILY_157X) return 0;
-    port = read_memory_byte(drive, 0x1c00);         /* bit 4: light falls through the notch */
+    port = zb_drive_read_memory_byte(drive, 0x1c00);         /* bit 4: light falls through the notch */
     if (port < 0) return port;
     return !(port & 0x10);
 }

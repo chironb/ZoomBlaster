@@ -1,12 +1,17 @@
 # ZoomBlaster
 
-ZoomBlaster copies old Commodore disks to your PC, using a [ZoomFloppy](https://store.go4retro.com/zoomfloppy/).
+ZoomBlaster copies whole Commodore disks and single files between your disk drive and your PC, using a [ZoomFloppy](https://store.go4retro.com/zoomfloppy/).
 
 A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other side plugs into a Commodore disk drive.
 
-ZoomBlaster turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
+It has two programs:
 
-> **This is an early version.** So far it can read, write and format disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+- `image` copies **whole disks**.
+- `file` copies **single files**.
+
+`image` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
+
+> **This is an early version.** So far it can read, write and format disks, and copy and delete single files. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
 
 ## What you need
 
@@ -42,6 +47,39 @@ If the ZoomFloppy is stuck, free it without unplugging anything:
 See all the options:
 
     .\image --help
+
+## Single files
+
+Show what is on a disk:
+
+    .\file list --device 8
+
+Copy a file from the disk to your PC:
+
+    .\file read --device 8 "MY GAME"
+
+Copy all files from the disk into a folder that you made:
+
+    .\file read --device 8 "*" --to myfolder
+
+Copy a file from your PC to the disk:
+
+    .\file write --device 8 mygame.prg
+
+Delete a file from the disk. ZoomBlaster shows you what it will delete and asks first:
+
+    .\file delete --device 8 "MY GAME"
+
+In a name, `*` stands for anything and `?` stands for one character.
+
+Good to know:
+
+- The end of the file name on your PC is the type: `.prg` for programs, `.seq` and `.usr` for data. The end is not part of the name on the disk.
+- A name on a Commodore disk can have up to 16 characters. Use `--name` to choose another one.
+- After writing, ZoomBlaster reads the file back and compares it with the one on your PC.
+- Files that already exist are never replaced, unless you add `--force`. On a disk, the old file is deleted before the new one is written.
+- GEOS files and REL files are special. Copy the whole disk with `image` to keep them complete. `file` can read REL files, but it cannot write them.
+- Shifted letters and graphics characters in names cannot be kept exactly. ZoomBlaster tells you when that happens.
 
 ## Testing the connection
 
@@ -84,7 +122,7 @@ The end of the file name tells ZoomBlaster what kind of disk it is.
 | `.d82` | SFD-1001, 8250 |
 | `.d67` | 2040, 3040 |
 
-The 1541 uses fast reading and writing. The other drives use standard speed for now, which is slower.
+The 1541 uses fast reading and writing, in both programs. The other drives use standard speed for now, which is slower.
 
 ## Using an SFD-1001 or another IEEE-488 drive
 

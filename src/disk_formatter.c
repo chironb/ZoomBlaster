@@ -36,17 +36,13 @@ void zb_disk_text(char *to, const uint8_t *from, int length)
     while (length > 0 && to[length - 1] == ' ') to[--length] = 0;
 }
 
-zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_free_space)
+/* The directory as a BASIC program: 2 bytes address, then for each line 2
+ * bytes link, 2 bytes number, text and a zero. The first line is the title. */
+static zb_result read_listing(zb_drive *drive, uint8_t *listing, int wanted, int *length)
 {
-    /* The directory as a BASIC program: 2 bytes address, then for each line 2
-     * bytes link, 2 bytes number, text and a zero. The first line is the title. */
-    uint8_t listing[8192];
     char name[4];
-    int got, status, wanted = with_free_space ? (int)sizeof listing : 32;
+    int got, status;
     zb_result result;
-
-    memset(title, 0, sizeof *title);
-    title->blocks_free = -1;
     snprintf(name, sizeof name, "$%d", drive->unit);
     result = zb_drive_open(drive, 0, name);
     if (result != ZB_OK) return result;
@@ -57,12 +53,31 @@ zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_fr
     if (got < 0) return (zb_result)got;
     result = zb_drive_close(drive, 0);
     if (result != ZB_OK) return result;
+    *length = got;
+    return ZB_OK;
+}
+
+zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_free_space)
+{ return zb_list_disk(drive, title, with_free_space, NULL, NULL); }
+
+zb_result zb_list_disk(zb_drive *drive, zb_disk_title *title, bool whole, void (*on_line)(void *context, int blocks, const uint8_t *text, int length), void *context)
+{
+    uint8_t listing[16384] = { 0 };             /* a 1581 may have 296 files, at 32 bytes each */
+    int got;
+    zb_result result;
+
+    memset(title, 0, sizeof *title);
+    title->blocks_free = -1;
+    result = read_listing(drive, listing, whole ? (int)sizeof listing - 1 : 32, &got);
+    if (result != ZB_OK) return result;
     if (got < 28 || listing[6] != 0x12 || listing[7] != '"') { zb_log("that is not a directory"); return ZB_DRIVE_SILENT; }
     zb_disk_text(title->name, listing + 8, 16);
     zb_disk_text(title->id, listing + 26, 2);
-    if (with_free_space) {
-        int at = 2, line = 2;
+    if (whole) {
+        int at = 2, line = 2, number = 0;
         while (at + 4 < got && (listing[at] || listing[at + 1])) {
+            /* Each line is known to be a file once another one follows it. */
+            if (number++ > 1 && on_line) on_line(context, listing[line + 2] | listing[line + 3] << 8, listing + line + 4, (int)strlen((char *)listing + line + 4));
             line = at;
             at += 4;
             while (at < got && listing[at]) at++;

@@ -1,0 +1,231 @@
+/* ZoomBlaster: putting files on a disk and deleting them.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "file_writer.h"
+#include "drivecode_1541.h"
+#include "log.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The fast writer counts on channel 1, and on the DOS calling it 1 as well. */
+enum { STANDARD_CHANNEL = 2, FAST_CHANNEL = 1, BLOCK = 254 };
+/* Deleting follows the file from sector to sector, which takes a while. */
+enum { PATIENCE_DELETE_MS = 5 * 60 * 1000 };
+
+int zb_blocks_needed(size_t size) { return size ? (int)((size + BLOCK - 1) / BLOCK) : 1; }
+
+const char *zb_prepare_file_name(const char *typed, char *prepared)
+{
+    size_t length = strlen(typed);
+    if (!length) return "is empty";
+    if (length > ZB_NAME_LENGTH) return "is too long. It can have up to 16 characters";
+    for (size_t i = 0; i <= length; i++) {
+        char c = typed[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);        /* the DOS's plain letters */
+        if (c && (c < ' ' || c > '_' || strchr("\",:*?=", c))) return "has a character that cannot be used on a Commodore disk";
+        prepared[i] = c;
+    }
+    return NULL;
+}
+
+bool zb_is_plain_name(const uint8_t *name, int length)
+{
+    for (int i = 0; i < length; i++) if (!name[i] || name[i] == 13 || strchr("\",:*?=", name[i])) return false;
+    return length > 0;
+}
+
+zb_result zb_delete_file(zb_drive *drive, const uint8_t *name, int length, int *count)
+{
+    char command[4 + ZB_NAME_LENGTH] = { 'S', (char)('0' + drive->unit), ':' };
+    zb_result result;
+    int status;
+    *count = 0;
+    memcpy(command + 3, name, (size_t)length);
+    result = zb_drive_command(drive, command, 3 + length);
+    if (result != ZB_OK) return result;
+    status = zb_drive_status(drive, PATIENCE_DELETE_MS);
+    if (status < 0) return (zb_result)status;
+    zb_log("delete: %s", drive->status_text);
+    if (status >= 20) return ZB_DRIVE_ERROR;
+    sscanf(drive->status_text, "%*d,%*[^,],%d", count);      /* 01, FILES SCRATCHED,02,00 */
+    return ZB_OK;
+}
+
+/* ---- sending the file's contents ---- */
+typedef struct sending { zb_drive *drive; int channel; const zb_new_file *file; zb_block_counter on_block; void *context; } sending;
+
+static void count_block(const sending *s, size_t sent) { if (s->on_block) s->on_block(s->context, zb_blocks_needed(sent)); }
+
+/* Everything as one long message. ZB_DRIVE_SILENT: the drive stopped taking it. */
+static zb_result send_standard(const sending *s)
+{
+    zb_result result = zb_drive_start_sending(s->drive, s->channel), ending;
+    for (size_t at = 0; result == ZB_OK && at < s->file->size && !zb_cancel_requested; at += BLOCK) {
+        size_t size = s->file->size - at < BLOCK ? s->file->size - at : BLOCK;
+        result = zb_drive_send(s->drive, s->file->data + at, (int)size);
+        if (result == ZB_OK) count_block(s, at + size);
+    }
+    if (s->drive->adapter->needs_recovery) return result;
+    ending = zb_drive_end_sending(s->drive);
+    return result == ZB_OK ? ending : result;
+}
+
+/* Waits until the drive has written a block. Both sides tell each other that
+ * they are still there, with the two wires of the serial bus. Returns 1, or 0
+ * if the drive's program has ended with an error. */
+static int fast_block_done(zb_adapter *adapter)
+{
+    int result = zb_bus_set_release(adapter, 0, ZB_WIRE_CLOCK), lines;
+    if (result >= 0) result = zb_bus_wait(adapter, ZB_WIRE_DATA, false, ZB_PATIENCE_DISK_MS);
+    if (result < 0) return result;
+    lines = zb_bus_poll(adapter);
+    if (lines < 0) return lines;
+    if (!(lines & ZB_WIRE_CLOCK)) return 0;
+    result = zb_bus_set_release(adapter, ZB_WIRE_DATA, 0);
+    if (result >= 0) result = zb_bus_wait(adapter, ZB_WIRE_CLOCK, false, ZB_PATIENCE_SHORT_MS);
+    if (result >= 0) result = zb_bus_set_release(adapter, ZB_WIRE_CLOCK, ZB_WIRE_DATA);
+    return result < 0 ? result : 1;
+}
+
+/* A small program in the 1541 takes the bytes quickly and hands them to the
+ * DOS, which has already opened the file. The programs are OpenCBM's: by Joe
+ * Forster/STA, and by Michael Klein for moving the bytes. */
+static zb_result send_fast(const sending *s)
+{
+    zb_drive *drive = s->drive;
+    zb_result result = zb_drive_write_memory(drive, 0x0500, drivecode_filewrite1541, sizeof drivecode_filewrite1541);
+    int answer;
+    bool last = false;
+    if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x0680, drivecode_s1w, sizeof drivecode_s1w);
+    if (result == ZB_OK) result = zb_drive_command(drive, "U4:", -1);
+    if (result != ZB_OK) return result;
+    answer = zb_bus_wait(drive->adapter, ZB_WIRE_DATA, true, ZB_PATIENCE_SHORT_MS);
+    for (size_t at = 0; answer >= 0 && !last; at += BLOCK) {
+        uint8_t message[1 + BLOCK];
+        size_t size = s->file->size - at;
+        /* After Ctrl+C, end the file early but properly; it is deleted next. */
+        last = size <= BLOCK || zb_cancel_requested;
+        if (size > BLOCK) size = BLOCK;
+        message[0] = last ? (uint8_t)size : 255;
+        memcpy(message + 1, s->file->data + at, size);
+        answer = zb_fast_write(drive->adapter, message, (int)size + 1, ZB_PATIENCE_DISK_MS);
+        if (answer >= 0) answer = fast_block_done(drive->adapter);
+        if (answer == 0) { zb_log("the fast writer ended with an error"); return ZB_DRIVE_SILENT; }
+        if (answer > 0) count_block(s, at + size);
+    }
+    return answer < 0 ? (zb_result)answer : ZB_OK;
+}
+
+/* One go at it. *made: something may be on the disk now. */
+static zb_result write_once(zb_disk_transfer *t, sending *s, bool fast, bool *made)
+{
+    char command[4 + ZB_NAME_LENGTH + 8];
+    zb_result result, sent;
+    int status;
+    *made = false;
+    if (zb_cancel_requested) return ZB_CANCELLED;
+    s->channel = fast ? FAST_CHANNEL : STANDARD_CHANNEL;
+    snprintf(command, sizeof command, "%d:%s,%c,W", t->drive->unit, s->file->name, s->file->type);
+    result = zb_drive_open(t->drive, s->channel, command);
+    if (result != ZB_OK) return result;
+    status = zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS);
+    if (status < 0) return (zb_result)status;
+    if (status >= 20) { zb_log("open: %s", t->drive->status_text); return ZB_DRIVE_ERROR; }
+    *made = true;
+    if (fast) {
+        /* With any other channel number inside the DOS, the fast writer would
+         * write over something else, such as the directory. So make sure. */
+        int inside = zb_drive_read_memory_byte(t->drive, 0x022b + FAST_CHANNEL);
+        if (inside < 0) return (zb_result)inside;
+        if ((inside & 0x0f) != FAST_CHANNEL) { zb_log("the DOS uses channel %02x; writing at standard speed", inside); fast = false; }
+    }
+    sent = fast && s->file->size ? send_fast(s) : send_standard(s);
+    if (t->drive->adapter->needs_recovery) return sent;
+    /* If the drive refused something, it says why here. */
+    if (sent != ZB_OK) status = zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS);
+    if (status >= 0 && status < 20) {
+        result = zb_drive_close(t->drive, s->channel);
+        if (result != ZB_OK) return result;
+        status = zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS);
+    } else if (status >= 20) {
+        char reason[sizeof t->drive->status_text];
+        memcpy(reason, t->drive->status_text, sizeof reason);
+        result = zb_drive_close(t->drive, s->channel);
+        if (result == ZB_OK) { int after = zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS); if (after < 0) result = (zb_result)after; }
+        memcpy(t->drive->status_text, reason, sizeof reason);
+        if (result != ZB_OK) return result;
+    }
+    zb_log("written: %s", t->drive->status_text);
+    if (status < 0) return (zb_result)status;
+    return status >= 20 ? ZB_DRIVE_ERROR : sent;
+}
+
+/* Takes a file away that was cut off. If the drive had closed it, the DOS can
+ * delete it. If not, deleting would follow the file beyond its end and could
+ * free sectors of other files; so then only its directory entry is cleared. */
+static zb_result remove_remains(zb_disk_transfer *t, const zb_new_file *file)
+{
+    zb_directory *directory = malloc(sizeof *directory);
+    zb_directory_entry *entry = NULL;
+    bool fast = t->allow_fast;
+    int count = 0;
+    zb_result result = directory ? zb_start_sectors(t) : ZB_OUT_OF_MEMORY;
+    if (result == ZB_OK) result = zb_read_directory(t, directory);
+    if (directory) result = zb_end_sectors(t, result);
+    if (result == ZB_OK && (entry = zb_find_entry(directory, (const uint8_t *)file->name, (int)strlen(file->name))) != NULL) {
+        if (entry->closed) result = zb_delete_file(t->drive, entry->name, entry->name_length, &count);
+        else {
+            zb_log("clearing the directory entry of an unfinished file at %d/%d", entry->at_track, entry->at_sector);
+            t->data[256 * (size_t)zb_format_block(t->format, entry->at_track, entry->at_sector) + (size_t)entry->at_byte + 2] = 0;
+            t->allow_fast = false;
+            result = zb_write_one_sector(t, entry->at_track, entry->at_sector);
+            t->allow_fast = fast;
+            if (result == ZB_OK) {
+                char command[4];
+                snprintf(command, sizeof command, "I%d", t->drive->unit);      /* forget the old free space map */
+                result = zb_drive_command(t->drive, command, -1);
+                if (result == ZB_OK) { int status = zb_drive_status(t->drive, ZB_PATIENCE_DISK_MS); if (status < 0) result = (zb_result)status; }
+            }
+        }
+    }
+    zb_log("removing what was left of \"%s\": %s", file->name, entry ? zb_result_text(result) : "nothing there");
+    free(directory);
+    return result;
+}
+
+static bool is_jam(zb_result result)
+{ return result == ZB_TIMEOUT || result == ZB_STALLED || result == ZB_USB_ERROR || result == ZB_DRIVE_SILENT; }
+
+zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_counter on_block, void *context)
+{
+    sending s = { t->drive, 0, file, on_block, context };
+    bool fast = t->allow_fast && t->drive->family == ZB_FAMILY_1541 && !t->drive->adapter->is_ieee488, made = false;
+    char reason[sizeof t->drive->status_text];
+    zb_result result = ZB_OK;
+    /* Cutting off the drive in the middle would leave half a file, so Ctrl+C
+     * takes effect between two blocks. */
+    zb_cancel_postponed = true;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        zb_result cleaned = ZB_OK;
+        result = write_once(t, &s, fast, &made);
+        if (result == ZB_OK && zb_cancel_requested) result = ZB_CANCELLED;
+        if (result == ZB_OK) break;
+        zb_log("writing \"%s\" ended: %s", file->name, zb_result_text(result));
+        memcpy(reason, t->drive->status_text, sizeof reason);
+        if (is_jam(result)) {
+            t->jams++;
+            if (t->on_notice) t->on_notice(t, "The drive stopped answering. Resetting it and starting this file again.");
+            cleaned = zb_adapter_recover(t->drive->adapter, "the drive stopped answering");
+            if (cleaned == ZB_OK) cleaned = zb_drive_wait_until_ready(t->drive, 15000);
+        }
+        if (cleaned == ZB_OK && made) cleaned = remove_remains(t, file);
+        memcpy(t->drive->status_text, reason, sizeof reason);
+        if (cleaned != ZB_OK || !is_jam(result)) {
+            if (cleaned != ZB_OK && t->on_notice) t->on_notice(t, "What was written of this file could not be removed. Delete it before you use the disk.");
+            break;
+        }
+        if (attempt == 1) fast = false;
+    }
+    zb_cancel_postponed = false;
+    return result;
+}

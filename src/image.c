@@ -1,6 +1,7 @@
 /* ZoomBlaster "image": whole disks to and from image files.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "bus_test.h"
+#include "common.h"
 #include "disk_formatter.h"
 #include "disk_transfer.h"
 #include "log.h"
@@ -10,17 +11,13 @@
 #include <string.h>
 #include <time.h>
 
-#ifndef ZOOMBLASTER_VERSION
-#define ZOOMBLASTER_VERSION "development"
-#endif
-
-enum exit_code { EXIT_PERFECT = 0, EXIT_BAD_SECTORS = 1, EXIT_USAGE = 2, EXIT_FAILED = 3, EXIT_CANCELLED = 4 };
 enum error_map { MAP_AUTO, MAP_ALWAYS, MAP_NEVER };
 
 typedef struct options {
-    const char *verb, *filename, *log_filename, *name, *id;
-    int device, unit, adapter, retries, sides;
-    bool standard_speed, force, verbose, end_stuck, quick, format_first, no_compare;
+    common_options common;
+    const char *filename, *name, *id;
+    int retries, sides;
+    bool standard_speed, quick, format_first, no_compare;
     enum error_map error_map;
 } options;
 
@@ -77,154 +74,55 @@ static const char help[] =
 "Exit codes: 0 perfect, 1 finished with bad sectors, 2 wrong command line,\n"
 "            3 failed, 4 cancelled\n";
 
-static int usage_error(const char *message, const char *detail)
-{
-    fprintf(stderr, "%s%s%s\nType \"image --help\" to see how it works.\n", message, detail ? ": " : "", detail ? detail : "");
-    return EXIT_USAGE;
-}
-
-static bool parse_number(const char *text, int low, int high, int *value)
-{
-    char *end;
-    long number = strtol(text, &end, 10);
-    if (!*text || *end || number < low || number > high) return false;
-    *value = (int)number;
-    return true;
-}
-
 /* Returns -1 to carry on, or an exit code. */
 static int parse(int count, char **words, options *o)
 {
     for (int i = 1; i < count; i++) {
         const char *word = words[i], *value = i + 1 < count ? words[i + 1] : NULL;
+        int used = zb_parse_common_option(&o->common, word, value);
+        if (used < 0) return EXIT_USAGE;
+        if (used) { i += used - 1; continue; }
         if (!strcmp(word, "--help") || !strcmp(word, "-h") || !strcmp(word, "/?")) { fputs(help, stdout); return EXIT_PERFECT; }
         if (!strcmp(word, "--version")) { puts("ZoomBlaster " ZOOMBLASTER_VERSION); return EXIT_PERFECT; }
-        if (!strcmp(word, "--force")) { o->force = true; continue; }
-        if (!strcmp(word, "--verbose")) { o->verbose = true; continue; }
         if (!strcmp(word, "--format")) { o->format_first = true; continue; }
         if (!strcmp(word, "--no-compare")) { o->no_compare = true; continue; }
         if (!strcmp(word, "--quick")) { o->quick = true; continue; }
-        if (!strcmp(word, "--end-stuck")) { o->end_stuck = true; continue; }
         if (word[0] == '-' && word[1]) {
             bool good = value != NULL, known = true;
-            if (!strcmp(word, "--device")) good = good && parse_number(value, 4, 30, &o->device);
-            else if (!strcmp(word, "--drive")) good = good && parse_number(value, 0, 1, &o->unit);
-            else if (!strcmp(word, "--adapter")) good = good && parse_number(value, 0, 15, &o->adapter);
-            else if (!strcmp(word, "--retries")) good = good && parse_number(value, 0, 20, &o->retries);
-            else if (!strcmp(word, "--sides")) good = good && parse_number(value, 1, 2, &o->sides);
+            if (!strcmp(word, "--retries")) good = good && zb_parse_number(value, 0, 20, &o->retries);
+            else if (!strcmp(word, "--sides")) good = good && zb_parse_number(value, 1, 2, &o->sides);
             else if (!strcmp(word, "--name")) o->name = value;
             else if (!strcmp(word, "--id")) o->id = value;
-            else if (!strcmp(word, "--log")) o->log_filename = value;
             else if (!strcmp(word, "--speed")) { good = good && (!strcmp(value, "auto") || !strcmp(value, "standard")); o->standard_speed = good && value[0] == 's'; }
             else if (!strcmp(word, "--error-map")) {
                 good = good && (!strcmp(value, "auto") || !strcmp(value, "always") || !strcmp(value, "never"));
                 if (good) o->error_map = value[0] == 'n' ? MAP_NEVER : value[1] == 'l' ? MAP_ALWAYS : MAP_AUTO;
             } else known = false;
-            if (!known) return usage_error("Unknown option", word);
-            if (!good) return usage_error("Missing or wrong value after", word);
+            if (!known) return zb_usage_error(&o->common, "Unknown option", word);
+            if (!good) return zb_usage_error(&o->common, "Missing or wrong value after", word);
             i++;
             continue;
         }
-        if (!o->verb) o->verb = word;
+        if (!o->common.verb) o->common.verb = word;
         else if (!o->filename) o->filename = word;
-        else return usage_error("One file name at a time, please. Not understood", word);
+        else return zb_usage_error(&o->common, "One file name at a time, please. Not understood", word);
     }
-    if (!o->verb) { fputs(help, stdout); return EXIT_USAGE; }
+    if (!o->common.verb) { fputs(help, stdout); return EXIT_USAGE; }
     return -1;
 }
-
-static void explain_open_failure(zb_result result)
-{
-    char names[300];
-    fprintf(stderr, "Cannot use the ZoomFloppy: %s.\n", zb_result_text(result));
-    if (result == ZB_BUSY) {
-        if (zb_system_stuck_programs(names, sizeof names, false))
-            fprintf(stderr, "Still running: %s\nIf it has hung, this closes it and frees the ZoomFloppy:\n  image reset --end-stuck\n", names);
-        else fputs("Close CBMXfer, VICE or whatever else is talking to it, then try again.\n", stderr);
-    } else if (result == ZB_NO_DRIVER) {
-        fputs("Install the ZoomFloppy driver that comes with OpenCBM. ZoomBlaster uses the same one.\n", stderr);
-    } else if (result == ZB_STUCK) {
-        fputs("Please unplug its USB cable, plug it back in, and try again.\n", stderr);
-    }
-}
-
-static void no_drives_hint(const zb_adapter *adapter)
-{
-    fprintf(stderr, "Is the drive switched on and connected? The ZoomFloppy is set to its %s port.\n",
-            adapter->is_ieee488 ? "IEEE-488" : "serial (IEC)");
-    fputs("It chooses a port only once, when its USB cable is plugged in. For an IEEE-488 drive, such as\n"
-          "an SFD-1001: switch the drive on first, then plug in the USB cable.\n", stderr);
-}
-
-static int detect(zb_adapter *adapter)
-{
-    int found = 0;
-    for (int device = 8; device <= 15; device++) {
-        zb_drive drive;
-        zb_result result;
-        zb_drive_init(&drive, adapter, device, 0);
-        if (zb_drive_is_present(&drive, &result)) {
-            found++;
-            result = zb_drive_identify(&drive);
-            printf("Device %2d: %s", device, drive.model);
-            if (drive.family == ZB_FAMILY_UNKNOWN && result == ZB_OK) printf(" (ROM signature %04x)", drive.rom_signature);
-            if (result != ZB_OK) printf(" (%s)", zb_result_text(result));
-            putchar('\n');
-            fflush(stdout);
-        }
-        if (result == ZB_CANCELLED || result == ZB_GONE) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_GONE ? EXIT_FAILED : EXIT_CANCELLED; }
-        if (adapter->needs_recovery && zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) return EXIT_FAILED;
-    }
-    if (found) return EXIT_PERFECT;
-    puts("No drives found.");
-    no_drives_hint(adapter);
-    return EXIT_FAILED;
-}
-
-static int connect(zb_adapter *adapter, const options *o, zb_drive *drive);
 
 static int bus_test(zb_adapter *adapter, const options *o)
 {
     zb_drive drive;
     zb_result result;
     bool all_good;
-    int exit_code = connect(adapter, o, &drive);
+    int exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
-    printf("Device %d: %s\nTesting the connection. This takes a minute or two. The disk is not touched.\n", o->device, drive.model);
+    printf("Device %d: %s\nTesting the connection. This takes a minute or two. The disk is not touched.\n", o->common.device, drive.model);
     result = zb_bus_test(&drive, &all_good);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
     puts(all_good ? "\nGood: everything arrives in the end." : "\nNOT GOOD: some data does not arrive. Please keep the log.");
     return all_good ? EXIT_PERFECT : EXIT_FAILED;
-}
-
-static int reset(zb_adapter *adapter)
-{
-    zb_result result = adapter->was_interrupted ? ZB_OK : zb_adapter_recover(adapter, "the reset command");
-    if (result != ZB_OK) { explain_open_failure(result); return EXIT_FAILED; }
-    puts("The ZoomFloppy answers and the drives have been reset.");
-    return EXIT_PERFECT;
-}
-
-/* Finds the drive and asks what it is. Returns -1 to carry on, or an exit code. */
-static int connect(zb_adapter *adapter, const options *o, zb_drive *drive)
-{
-    zb_result result;
-    zb_drive_init(drive, adapter, o->device, o->unit);
-    if (!zb_drive_is_present(drive, &result)) {
-        if (result == ZB_OK) { fprintf(stderr, "No drive answers as device %d.\n", o->device); no_drives_hint(adapter); return EXIT_FAILED; }
-        if (result == ZB_CANCELLED) { fputs("Cancelled.\n", stderr); return EXIT_CANCELLED; }
-        if (result == ZB_GONE || zb_adapter_recover(adapter, "the drive did not answer at first") != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return EXIT_FAILED; }
-    }
-    result = zb_drive_wait_until_ready(drive, 15000);
-    if (result == ZB_OK) result = zb_drive_identify(drive);
-    if (result != ZB_OK && result != ZB_CANCELLED && result != ZB_GONE) {
-        puts("The drive stopped answering. Resetting it.");
-        result = zb_adapter_recover(adapter, "the drive could not be identified");
-        if (result == ZB_OK) result = zb_drive_wait_until_ready(drive, 15000);
-        if (result == ZB_OK) result = zb_drive_identify(drive);
-    }
-    if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
-    return -1;
 }
 
 /* ---- formatting ---- */
@@ -241,21 +139,7 @@ static void show_waiting(void)
     fflush(stdout);
 }
 
-static bool ask_for_yes(const char *question)
-{
-    char answer[16];
-    printf("%s Type yes to go ahead: ", question);
-    fflush(stdout);
-    if (!fgets(answer, sizeof answer, stdin) || zb_cancel_requested) { putchar('\n'); return false; }
-    answer[strcspn(answer, "\r\n")] = 0;
-    return !strcmp(answer, "yes") || !strcmp(answer, "YES") || !strcmp(answer, "Yes");
-}
-
-static int write_protected(void)
-{
-    fputs("The disk is write protected. Nothing was erased.\nUncover the notch on its edge to write to it.\n", stderr);
-    return EXIT_FAILED;
-}
+static int write_protected(void) { return zb_explain_write_protected("Nothing was erased."); }
 
 static int format_failed(const zb_drive *drive, int dos_error, bool quick)
 {
@@ -292,8 +176,8 @@ static int agree_to_erase(zb_drive *drive, const options *o, zb_disk_title *befo
     if (!*readable && o->quick) return format_failed(drive, atoi(drive->status_text), true);
     if (*readable) snprintf(question, sizeof question, "The disk in the drive is called \"%s\" (ID %s).\nThis ERASES EVERYTHING on it.", before->name, before->id);
     else snprintf(question, sizeof question, "There is no readable disk in the drive. It may be blank, or made for another kind of drive.\nThis ERASES ANYTHING that may be on it.");
-    if (o->force) printf("%s\n", question);
-    else if (!ask_for_yes(question)) { puts("Nothing was erased."); return EXIT_CANCELLED; }
+    if (o->common.force) printf("%s\n", question);
+    else if (!zb_ask_for_yes(question)) { puts("Nothing was erased."); return EXIT_CANCELLED; }
     if (!*readable && (result = zb_forget_unreadable_disk(drive)) != ZB_OK) return stopped_before_erasing(result);
     return -1;
 }
@@ -307,7 +191,7 @@ static int do_format(zb_drive *drive, const options *o, const char *name, const 
     waiting_transport = drive->adapter->transport;
     waiting_since = waiting_transport->now_ms(waiting_transport);
     seconds_shown = -1;
-    if (zb_system_is_screen() && !o->verbose) zb_on_wait = show_waiting;
+    if (zb_system_is_screen() && !o->common.verbose) zb_on_wait = show_waiting;
     else { puts("Formatting..."); fflush(stdout); }
     result = zb_format_disk(drive, name, id, sides, &dos_error);
     if (zb_on_wait) putchar('\n');
@@ -347,13 +231,13 @@ static int format_disk(zb_adapter *adapter, const options *o)
     zb_prepare_disk_text(o->name, name, sizeof name);            /* checked before, in main */
     if (o->id) zb_prepare_disk_text(o->id, id, sizeof id); else make_up_id(id);
 
-    exit_code = connect(adapter, o, &drive);
+    exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
     if (o->sides && (drive.family != ZB_FAMILY_157X || o->quick)) {
         fputs("--sides is only for a full format in a 1571.\n", stderr);
         return EXIT_USAGE;
     }
-    printf("Device %d: %s\n", o->device, drive.model);
+    printf("Device %d: %s\n", o->common.device, drive.model);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) return exit_code;
     sides = o->sides ? o->sides : !strcmp(drive.model, "1570") ? 1 : 2;
@@ -421,12 +305,12 @@ static int read_disk(zb_adapter *adapter, const options *o)
     int blocks, bad = 0, unread = 0, exit_code = EXIT_FAILED;
     uint64_t started;
 
-    exit_code = connect(adapter, o, &drive);
+    exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
     exit_code = EXIT_FAILED;
     if (!zb_format_fits_drive(format, drive.family)) {
         fprintf(stderr, "Device %d is a %s. It cannot read a .%s disk; use a file name ending in .%s instead.\n",
-                o->device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
+                o->common.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
         return EXIT_FAILED;
     }
 
@@ -436,9 +320,9 @@ static int read_disk(zb_adapter *adapter, const options *o)
     reader.data = malloc((size_t)blocks * 256); reader.codes = malloc((size_t)blocks);
     if (!reader.data || !reader.codes) { fputs("Out of memory.\n", stderr); goto done; }
     memset(&screen, 0, sizeof screen);
-    screen.live = zb_system_is_screen() && !o->verbose;
+    screen.live = zb_system_is_screen() && !o->common.verbose;
 
-    printf("Device %d: %s\nReading a %s into %s\n", o->device, drive.model, format->description, o->filename);
+    printf("Device %d: %s\nReading a %s into %s\n", o->common.device, drive.model, format->description, o->filename);
     fflush(stdout);
     started = adapter->transport->now_ms(adapter->transport);
     result = zb_read_disk(&reader);
@@ -458,14 +342,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
         if (reader.jams) printf("The drive got stuck %d time%s and was freed each time.\n", reader.jams, reader.jams == 1 ? "" : "s");
         exit_code = bad ? EXIT_BAD_SECTORS : EXIT_PERFECT;
     } else {
-        if (result == ZB_CANCELLED) { puts("\nCancelled."); exit_code = EXIT_CANCELLED; }
-        else if (result == ZB_DRIVE_ERROR) {
-            fprintf(stderr, "\nThe drive says: %s\nIs there a formatted disk in it, with the door closed?\n", drive.status_text);
-        } else if (result == ZB_DRIVE_SILENT) {
-            fputs("\nStopped: the drive does not answer, even after several resets.\nCheck its power and cable, then try again.\n", stderr);
-        } else if (result == ZB_STUCK) {
-            fputs("\nStopped: the drive comes back after each reset, but then gets stuck again at once.\n", stderr);
-        } else fprintf(stderr, "\nStopped: %s.\n", zb_result_text(result));
+        exit_code = zb_explain_stop(&drive, result, "Is there a formatted disk in it, with the door closed?");
         if (unread < blocks) {
             snprintf(partial, sizeof partial, "%s.partial", o->filename);
             if (write_image(partial, &reader, true)) printf("The %d sectors read so far are in %s\n", blocks - unread - bad, partial);
@@ -532,15 +409,15 @@ static int write_disk(zb_adapter *adapter, const options *o)
     zb_disk_text(name, writer.data + name_at, 16);
     zb_disk_text(id, writer.data + id_at, 2);
 
-    exit_code = connect(adapter, o, &drive);
+    exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) goto done;
     exit_code = EXIT_FAILED;
     if (!zb_format_fits_drive(format, drive.family)) {
         fprintf(stderr, "Device %d is a %s. It cannot write a .%s image, only .%s.\n",
-                o->device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
+                o->common.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
         goto done;
     }
-    printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", o->device, drive.model, o->filename, format->description, name, id);
+    printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", o->common.device, drive.model, o->filename, format->description, name, id);
     if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) goto done;
@@ -561,7 +438,7 @@ static int write_disk(zb_adapter *adapter, const options *o)
     writer.skip_compare = o->no_compare;
     writer.on_job = show_job; writer.on_sector = show_sector; writer.on_notice = show_notice;
     memset(&screen, 0, sizeof screen);
-    screen.live = zb_system_is_screen() && !o->verbose;
+    screen.live = zb_system_is_screen() && !o->common.verbose;
     result = zb_write_disk(&writer);
     finish_row();
     seconds = (unsigned long)((adapter->transport->now_ms(adapter->transport) - started) / 1000);
@@ -581,11 +458,7 @@ static int write_disk(zb_adapter *adapter, const options *o)
     } else if (writer.write_protected) {
         exit_code = write_protected();
     } else {
-        if (result == ZB_CANCELLED) { puts("\nCancelled."); exit_code = EXIT_CANCELLED; }
-        else if (result == ZB_DRIVE_ERROR) fprintf(stderr, "\nThe drive says: %s\nIs the disk still in it, with the door closed?\n", drive.status_text);
-        else if (result == ZB_DRIVE_SILENT) fputs("\nStopped: the drive does not answer, even after several resets.\nCheck its power and cable, then try again.\n", stderr);
-        else if (result == ZB_STUCK) fputs("\nStopped: the drive comes back after each reset, but then gets stuck again at once.\n", stderr);
-        else fprintf(stderr, "\nStopped: %s.\n", zb_result_text(result));
+        exit_code = zb_explain_stop(&drive, result, "Is the disk still in it, with the door closed?");
         puts(writer.job == ZB_JOB_WRITE ? "The disk is incomplete. Write it again before you use it." : "The disk was written, but not completely checked.");
     }
 done:
@@ -593,69 +466,46 @@ done:
     return exit_code;
 }
 
-static bool file_exists(const char *filename) { FILE *file = fopen(filename, "rb"); if (file) fclose(file); return file != NULL; }
-
-static int run(const options *o)
+static int do_work(zb_adapter *adapter, const void *work_options)
 {
-    zb_adapter adapter;
-    zb_result result;
-    char names[300], log_name[1100] = "";
-    int exit_code;
-
-    if (o->end_stuck && zb_system_stuck_programs(names, sizeof names, true)) printf("Closed: %s\n", names);
-    result = zb_adapter_open(&adapter, o->adapter);
-    if (result != ZB_OK) { explain_open_failure(result); exit_code = EXIT_FAILED; }
-    else {
-        if (adapter.was_interrupted) puts("An earlier program left the ZoomFloppy stuck. Freed it.");
-        exit_code = !strcmp(o->verb, "read") ? read_disk(&adapter, o) : !strcmp(o->verb, "write") ? write_disk(&adapter, o) : !strcmp(o->verb, "format") ? format_disk(&adapter, o) : !strcmp(o->verb, "bus-test") ? bus_test(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter) : detect(&adapter);
-        zb_adapter_close(&adapter);
-    }
-    if (o->log_filename) snprintf(log_name, sizeof log_name, "%s", o->log_filename);
-    else if (o->filename && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED)))
-        snprintf(log_name, sizeof log_name, !strcmp(o->verb, "write") ? "%s.write.log" : "%s.log", o->filename);
-    else if (!strcmp(o->verb, "format") && exit_code == EXIT_FAILED) snprintf(log_name, sizeof log_name, "image-format.log");
-    if (log_name[0]) {
-        if (zb_log_save(log_name)) printf("The log is in %s\n", log_name);
-        else fprintf(stderr, "Could not write the log to %s\n", log_name);
-    }
-    return exit_code;
+    const options *o = work_options;
+    if (!strcmp(o->common.verb, "read")) return read_disk(adapter, o);
+    if (!strcmp(o->common.verb, "write")) return write_disk(adapter, o);
+    if (!strcmp(o->common.verb, "format")) return format_disk(adapter, o);
+    return bus_test(adapter, o);
 }
 
 int main(int count, char **words)
 {
     options o = { 0 };
+    char log_name[1100] = "";
     int exit_code;
-    o.device = 8; o.retries = 2;
+    o.common.program = "image"; o.common.device = 8; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
-    if (strcmp(o.verb, "read") && strcmp(o.verb, "write") && strcmp(o.verb, "detect") && strcmp(o.verb, "reset") && strcmp(o.verb, "format") && strcmp(o.verb, "bus-test")) return usage_error("Unknown command", o.verb);
-    if (!strcmp(o.verb, "read") || !strcmp(o.verb, "write")) {
-        bool writing = o.verb[0] == 'w';
-        if (!o.filename) return usage_error("Please give a file name, for example mydisk.d64", NULL);
-        if (strlen(o.filename) > 1000) return usage_error("That file name is too long", NULL);
-        if (!zb_format_from_filename(o.filename)) return usage_error("The file name must end in .d64, .d71, .d81, .d80, .d82 or .d67", o.filename);
-        if (writing && !file_exists(o.filename)) { fprintf(stderr, "There is no file called %s\n", o.filename); return EXIT_USAGE; }
-        if (!writing && !o.force && file_exists(o.filename)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.filename); return EXIT_USAGE; }
-    } else if (o.filename) return usage_error("Not understood", o.filename);
+    if (strcmp(o.common.verb, "read") && strcmp(o.common.verb, "write") && strcmp(o.common.verb, "detect") && strcmp(o.common.verb, "reset") && strcmp(o.common.verb, "format") && strcmp(o.common.verb, "bus-test")) return zb_usage_error(&o.common, "Unknown command", o.common.verb);
+    if (!strcmp(o.common.verb, "read") || !strcmp(o.common.verb, "write")) {
+        bool writing = o.common.verb[0] == 'w';
+        if (!o.filename) return zb_usage_error(&o.common, "Please give a file name, for example mydisk.d64", NULL);
+        if (strlen(o.filename) > 1000) return zb_usage_error(&o.common, "That file name is too long", NULL);
+        if (!zb_format_from_filename(o.filename)) return zb_usage_error(&o.common, "The file name must end in .d64, .d71, .d81, .d80, .d82 or .d67", o.filename);
+        if (writing && !zb_file_exists(o.filename)) { fprintf(stderr, "There is no file called %s\n", o.filename); return EXIT_USAGE; }
+        if (!writing && !o.common.force && zb_file_exists(o.filename)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.filename); return EXIT_USAGE; }
+    } else if (o.filename) return zb_usage_error(&o.common, "Not understood", o.filename);
 
-    if (!strcmp(o.verb, "format")) {
+    if (!strcmp(o.common.verb, "format")) {
         char checked[17];
         const char *problem;
-        if (!o.name) return usage_error("Please give the disk a name, for example --name \"MY DISK\"", NULL);
+        if (!o.name) return zb_usage_error(&o.common, "Please give the disk a name, for example --name \"MY DISK\"", NULL);
         if ((problem = zb_prepare_disk_text(o.name, checked, 17)) != NULL) { fprintf(stderr, "The disk name %s%s.\n", problem, strstr(problem, "long") ? ". It can have up to 16 characters" : ""); return EXIT_USAGE; }
-        if (o.quick && o.id) return usage_error("A quick format keeps the disk's old ID. Leave out --id, or leave out --quick", NULL);
-        if (o.id && strlen(o.id) != 2) return usage_error("The ID must be exactly 2 characters", o.id);
+        if (o.quick && o.id) return zb_usage_error(&o.common, "A quick format keeps the disk's old ID. Leave out --id, or leave out --quick", NULL);
+        if (o.id && strlen(o.id) != 2) return zb_usage_error(&o.common, "The ID must be exactly 2 characters", o.id);
         if (o.id && (problem = zb_prepare_disk_text(o.id, checked, 3)) != NULL) { fprintf(stderr, "The ID %s.\n", problem); return EXIT_USAGE; }
     }
-    if ((!strcmp(o.verb, "format") || !strcmp(o.verb, "write")) && !o.force && !zb_system_can_ask())
-        return usage_error("Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
+    if ((!strcmp(o.common.verb, "format") || !strcmp(o.common.verb, "write")) && !o.common.force && !zb_system_can_ask())
+        return zb_usage_error(&o.common, "Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
 
-    zb_system_stay_awake();
-    zb_log_start(o.verbose);
-    zb_log("ZoomBlaster image %s, %s", ZOOMBLASTER_VERSION, o.verb);
-    zb_system_catch_cancel();
-    exit_code = run(&o);
-    zb_log_end();
-    zb_system_finished();
-    return exit_code;
+    if (o.filename) snprintf(log_name, sizeof log_name, !strcmp(o.common.verb, "write") ? "%s.write.log" : "%s.log", o.filename);
+    else if (!strcmp(o.common.verb, "format")) snprintf(log_name, sizeof log_name, "image-format.log");
+    return zb_run(&o.common, do_work, &o, log_name[0] ? log_name : NULL);
 }

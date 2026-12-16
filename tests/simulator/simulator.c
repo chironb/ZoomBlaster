@@ -309,7 +309,7 @@ static bool run_until_news(uint64_t deadline)
         running_firmware = false;
         if (cancel_at && clock_ticks >= cancel_at * TICKS_PER_US) { zb_cancel_requested = 1; cancel_at = 0; }
         if (zb_on_wait) zb_on_wait();
-        if (zb_cancel_requested && !control_pending && !control_done) return false;
+        if (zb_cancel_now && !control_pending && !control_done) return false;
     }
     return host_has_news();
 }
@@ -320,10 +320,10 @@ static int bulk(host_transfer *t, uint8_t *data, int length, int timeout_ms)
 {
     int result;
     if (adapter_gone) return ZB_GONE;
-    if (zb_cancel_requested) return ZB_CANCELLED;
+    if (zb_cancel_now) return ZB_CANCELLED;
     *t = (host_transfer){ true, data, length, 0, 0, clock_ticks + 120 * TICKS_PER_US };
     if (run_until_news(deadline_in(timeout_ms))) result = t->result;
-    else result = adapter_gone ? ZB_GONE : zb_cancel_requested ? ZB_CANCELLED : ZB_TIMEOUT;
+    else result = adapter_gone ? ZB_GONE : zb_cancel_now ? ZB_CANCELLED : ZB_TIMEOUT;
     memset(t, 0, sizeof *t);
     return result;
 }

@@ -35,10 +35,14 @@ typedef struct drive_ieee {
     uint8_t buffer[256];
     size_t buffer_position;
     bool blank, write_protected;
-    uint8_t listing[128];
+    uint8_t listing[8192];
     size_t listing_length;
     uint64_t job_delay_us;         /* time the DOS needs before it starts looking for a sector */
     int last_track;
+    /* a file being written */
+    uint8_t *entry, file_block[254];
+    int entry_drive, file_track, file_sector, file_count, file_blocks;
+    bool used[4166], file_full;
     uint64_t blocks_read, freeze_at_block;
 } drive_ieee;
 

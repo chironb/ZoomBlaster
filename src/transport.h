@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef ZB_TRANSPORT_H
 #define ZB_TRANSPORT_H
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -46,6 +47,10 @@ zb_transport *zb_transport_open(int adapter_number, zb_result *result);
 
 /* Set by Ctrl+C; every wait notices it promptly. */
 extern volatile int zb_cancel_requested;
+/* While this is set, Ctrl+C has to wait: something is being finished that
+ * would leave a mess if it were cut off. Only for steps that end soon. */
+extern bool zb_cancel_postponed;
+#define zb_cancel_now (zb_cancel_requested && !zb_cancel_postponed)
 
 /* If set, called several times a second during long waits, to show progress. */
 extern void (*zb_on_wait)(void);

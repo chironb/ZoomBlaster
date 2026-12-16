@@ -29,6 +29,7 @@ struct zb_disk_transfer {
     zb_transfer_job job;
     int jams_in_a_row;
     bool fast_running, channel_open;
+    bool fast_now;                       /* single sectors: what is being used */
     int gap_ms;                          /* IEEE-488 drives: time between two sectors to aim for */
     int gaps_tried, best_gap_ms, best_average_ms;
 };
@@ -41,4 +42,14 @@ zb_result zb_read_disk(zb_disk_transfer *transfer);
  * not match is written again. ZB_OK means the whole disk was visited; check
  * `codes` for sectors that still do not match. */
 zb_result zb_write_disk(zb_disk_transfer *transfer);
+
+/* Reading single sectors, with the same patience. Start, ask for sectors, end.
+ * A sector is read only once; after ZB_OK its code tells if it is good, and it
+ * is in `data`. If starting or asking fails, the rest must not be used except
+ * zb_end_sectors, which always has to be called. */
+zb_result zb_start_sectors(zb_disk_transfer *transfer);
+zb_result zb_need_sector(zb_disk_transfer *transfer, int track, int sector);
+zb_result zb_end_sectors(zb_disk_transfer *transfer, zb_result result);
+/* Writes one sector from `data`, and reads it back. Not between start and end. */
+zb_result zb_write_one_sector(zb_disk_transfer *transfer, int track, int sector);
 #endif

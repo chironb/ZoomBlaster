@@ -1,0 +1,185 @@
+/* ZoomBlaster: what its programs have in common.
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+#include "common.h"
+#include "log.h"
+#include "system.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int zb_usage_error(const common_options *o, const char *message, const char *detail)
+{
+    fprintf(stderr, "%s%s%s\nType \"%s --help\" to see how it works.\n", message, detail ? ": " : "", detail ? detail : "", o->program);
+    return EXIT_USAGE;
+}
+
+
+bool zb_parse_number(const char *text, int low, int high, int *value)
+{
+    char *end;
+    long number = strtol(text, &end, 10);
+    if (!*text || *end || number < low || number > high) return false;
+    *value = (int)number;
+    return true;
+}
+
+
+static void explain_open_failure(const common_options *o, zb_result result)
+{
+    char names[300];
+    fprintf(stderr, "Cannot use the ZoomFloppy: %s.\n", zb_result_text(result));
+    if (result == ZB_BUSY) {
+        if (zb_system_stuck_programs(names, sizeof names, false))
+            fprintf(stderr, "Still running: %s\nIf it has hung, this closes it and frees the ZoomFloppy:\n  %s reset --end-stuck\n", names, o->program);
+        else fputs("Close CBMXfer, VICE or whatever else is talking to it, then try again.\n", stderr);
+    } else if (result == ZB_NO_DRIVER) {
+        fputs("Install the ZoomFloppy driver that comes with OpenCBM. ZoomBlaster uses the same one.\n", stderr);
+    } else if (result == ZB_STUCK) {
+        fputs("Please unplug its USB cable, plug it back in, and try again.\n", stderr);
+    }
+}
+
+static void no_drives_hint(const zb_adapter *adapter)
+{
+    fprintf(stderr, "Is the drive switched on and connected? The ZoomFloppy is set to its %s port.\n",
+            adapter->is_ieee488 ? "IEEE-488" : "serial (IEC)");
+    fputs("It chooses a port only once, when its USB cable is plugged in. For an IEEE-488 drive, such as\n"
+          "an SFD-1001: switch the drive on first, then plug in the USB cable.\n", stderr);
+}
+
+
+static int detect(zb_adapter *adapter)
+{
+    int found = 0;
+    for (int device = 8; device <= 15; device++) {
+        zb_drive drive;
+        zb_result result;
+        zb_drive_init(&drive, adapter, device, 0);
+        if (zb_drive_is_present(&drive, &result)) {
+            found++;
+            result = zb_drive_identify(&drive);
+            printf("Device %2d: %s", device, drive.model);
+            if (drive.family == ZB_FAMILY_UNKNOWN && result == ZB_OK) printf(" (ROM signature %04x)", drive.rom_signature);
+            if (result != ZB_OK) printf(" (%s)", zb_result_text(result));
+            putchar('\n');
+            fflush(stdout);
+        }
+        if (result == ZB_CANCELLED || result == ZB_GONE) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_GONE ? EXIT_FAILED : EXIT_CANCELLED; }
+        if (adapter->needs_recovery && zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) return EXIT_FAILED;
+    }
+    if (found) return EXIT_PERFECT;
+    puts("No drives found.");
+    no_drives_hint(adapter);
+    return EXIT_FAILED;
+}
+
+
+static int reset(zb_adapter *adapter, const common_options *o)
+{
+    zb_result result = adapter->was_interrupted ? ZB_OK : zb_adapter_recover(adapter, "the reset command");
+    if (result != ZB_OK) { explain_open_failure(o, result); return EXIT_FAILED; }
+    puts("The ZoomFloppy answers and the drives have been reset.");
+    return EXIT_PERFECT;
+}
+
+
+/* Finds the drive and asks what it is. Returns -1 to carry on, or an exit code. */
+int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
+{
+    zb_result result;
+    zb_drive_init(drive, adapter, o->device, o->unit);
+    if (!zb_drive_is_present(drive, &result)) {
+        if (result == ZB_OK) { fprintf(stderr, "No drive answers as device %d.\n", o->device); no_drives_hint(adapter); return EXIT_FAILED; }
+        if (result == ZB_CANCELLED) { fputs("Cancelled.\n", stderr); return EXIT_CANCELLED; }
+        if (result == ZB_GONE || zb_adapter_recover(adapter, "the drive did not answer at first") != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return EXIT_FAILED; }
+    }
+    result = zb_drive_wait_until_ready(drive, 15000);
+    if (result == ZB_OK) result = zb_drive_identify(drive);
+    if (result != ZB_OK && result != ZB_CANCELLED && result != ZB_GONE) {
+        puts("The drive stopped answering. Resetting it.");
+        result = zb_adapter_recover(adapter, "the drive could not be identified");
+        if (result == ZB_OK) result = zb_drive_wait_until_ready(drive, 15000);
+        if (result == ZB_OK) result = zb_drive_identify(drive);
+    }
+    if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
+    return -1;
+}
+
+
+bool zb_ask_for_yes(const char *question)
+{
+    char answer[16];
+    printf("%s Type yes to go ahead: ", question);
+    fflush(stdout);
+    if (!fgets(answer, sizeof answer, stdin) || zb_cancel_requested) { putchar('\n'); return false; }
+    answer[strcspn(answer, "\r\n")] = 0;
+    return !strcmp(answer, "yes") || !strcmp(answer, "YES") || !strcmp(answer, "Yes");
+}
+
+
+bool zb_file_exists(const char *filename) { FILE *file = fopen(filename, "rb"); if (file) fclose(file); return file != NULL; }
+
+
+
+int zb_parse_common_option(common_options *o, const char *word, const char *value)
+{
+    bool good = value != NULL;
+    if (!strcmp(word, "--force")) { o->force = true; return 1; }
+    if (!strcmp(word, "--verbose")) { o->verbose = true; return 1; }
+    if (!strcmp(word, "--end-stuck")) { o->end_stuck = true; return 1; }
+    if (!strcmp(word, "--device")) good = good && zb_parse_number(value, 4, 30, &o->device);
+    else if (!strcmp(word, "--drive")) good = good && zb_parse_number(value, 0, 1, &o->unit);
+    else if (!strcmp(word, "--adapter")) good = good && zb_parse_number(value, 0, 15, &o->adapter);
+    else if (!strcmp(word, "--log")) o->log_filename = value;
+    else return 0;
+    if (good) return 2;
+    zb_usage_error(o, "Missing or wrong value after", word);
+    return -1;
+}
+
+int zb_explain_write_protected(const char *what_did_not_happen)
+{
+    fprintf(stderr, "The disk is write protected. %s\nUncover the notch on its edge to write to it.\n", what_did_not_happen);
+    return EXIT_FAILED;
+}
+
+int zb_explain_stop(const zb_drive *drive, zb_result result, const char *question)
+{
+    if (result == ZB_CANCELLED) { puts("\nCancelled."); return EXIT_CANCELLED; }
+    if (result == ZB_DRIVE_ERROR) fprintf(stderr, "\nThe drive says: %s\n%s\n", drive->status_text, question);
+    else if (result == ZB_DRIVE_SILENT) fputs("\nStopped: the drive does not answer, even after several resets.\nCheck its power and cable, then try again.\n", stderr);
+    else if (result == ZB_STUCK) fputs("\nStopped: the drive comes back after each reset, but then gets stuck again at once.\n", stderr);
+    else fprintf(stderr, "\nStopped: %s.\n", zb_result_text(result));
+    return EXIT_FAILED;
+}
+
+int zb_run(const common_options *o, zb_work work, const void *options, const char *default_log)
+{
+    zb_adapter adapter;
+    zb_result result;
+    char names[300];
+    const char *log_name = o->log_filename;
+    int exit_code;
+
+    zb_system_stay_awake();
+    zb_log_start(o->verbose);
+    zb_log("ZoomBlaster %s %s, %s", o->program, ZOOMBLASTER_VERSION, o->verb);
+    zb_system_catch_cancel();
+
+    if (o->end_stuck && zb_system_stuck_programs(names, sizeof names, true)) printf("Closed: %s\n", names);
+    result = zb_adapter_open(&adapter, o->adapter);
+    if (result != ZB_OK) { explain_open_failure(o, result); exit_code = EXIT_FAILED; }
+    else {
+        if (adapter.was_interrupted) puts("An earlier program left the ZoomFloppy stuck. Freed it.");
+        exit_code = !strcmp(o->verb, "detect") ? detect(&adapter) : !strcmp(o->verb, "reset") ? reset(&adapter, o) : work(&adapter, options);
+        zb_adapter_close(&adapter);
+    }
+    if (!log_name && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED))) log_name = default_log;
+    if (log_name) {
+        if (zb_log_save(log_name)) printf("The log is in %s\n", log_name);
+        else fprintf(stderr, "Could not write the log to %s\n", log_name);
+    }
+    zb_log_end();
+    zb_system_finished();
+    return exit_code;
+}

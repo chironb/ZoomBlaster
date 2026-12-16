@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Runs the finished `image` program against the simulated ZoomFloppy and drives.
+"""Runs the finished programs against the simulated ZoomFloppy and drives.
 
-Usage: run_tests.py PROGRAM [--rom FILE] [--only TEXT]
+Usage: run_tests.py IMAGE-PROGRAM [--rom FILE] [--only TEXT]
+
+The `file` program is expected in the same folder as `image`.
 
 The 1541 tests need the drive's original 16 KB DOS ROM, which is not included
 because it is Commodore's. Give its name with --rom or in ZB_SIM_ROM. Without
@@ -13,6 +15,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--only", default="")
 options = parser.parse_args()
 program = os.path.abspath(options.program)
+file_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("image", "file"))
 folder = tempfile.mkdtemp(prefix="zoomblaster-")
 generator = random.Random(1982)
 
@@ -43,13 +46,13 @@ def test(name, rom=False):
     return add
 
 class Run:
-    def __init__(self, name, arguments, output=None, answer=None, **settings):
+    def __init__(self, name, arguments, output=None, answer=None, tool=None, cwd=None, **settings):
         self.path = os.path.join(folder, "".join(c if c.isalnum() else "_" for c in name) + "_" + output) if output else None
         environment = {k: v for k, v in os.environ.items() if not k.startswith("ZB_SIM")}
         environment.update({"ZB_SIM_STATS": "1", "ZB_SIM_ROM": options.rom or ""})
         environment.update({"ZB_SIM_" + key.upper(): str(value) for key, value in settings.items()})
         if answer is not None: environment["ZB_TEST_ANSWERS"] = "1"
-        result = subprocess.run([program] + arguments + ([self.path] if output else []), env=environment, capture_output=True, text=True, input=answer or "", timeout=1500, cwd=folder)
+        result = subprocess.run([tool or program] + arguments + ([self.path] if output else []), env=environment, capture_output=True, text=True, input=answer or "", timeout=1500, cwd=cwd or folder)
         self.code, self.text = result.returncode, result.stdout + result.stderr
     def image(self): return open(self.path, "rb").read()
     def partial(self): return open(self.path + ".partial", "rb").read()
@@ -346,6 +349,150 @@ def _(n):
         refused(Run(n, ["write", "--force", path], disk=D82, **IEEE_DRIVE), words, code)
     marked = file("marked.d82", g82 + b"\x01" * 4000 + b"\x05" * 2 + b"\x01" * 164)
     r = Run(n, ["write", "--force", marked], disk=D82, **IEEE_DRIVE); wrote(r, 4166); check(r, "2 sectors could not be read when this image was made" in r.text, "mention it")
+
+
+# ---- file ----
+import functools, shutil, threading
+PC = os.path.join(folder, "pc"); os.mkdir(PC)
+CONTENT = {"big game.prg": b"\x01\x08" + generator.randbytes(60 * 254 - 2), "notes.seq": generator.randbytes(1000), "tiny.prg": b"x", "empty.usr": b"", "a_b.prg": b"\x3f\x7f\xbf\xff" * 1250}
+for key, value in CONTENT.items(): open(os.path.join(PC, key), "wb").write(value)
+SFD = dict(drive="sfd1001", device=11); BOTH = ((SFD, ["--device", "11"], "d82"), ({}, [], "raw"))
+made = {}; making = threading.Lock()
+def File(n, arguments, **settings): return Run(n, arguments, tool=file_program, **{"cwd": PC, **settings})
+def prepared(kind, filled):
+    """A formatted disk, with the test files on it if wanted."""
+    with making:
+        if (kind, filled) not in made:
+            drive, device, end = BOTH[0] if kind == "sfd" else BOTH[1]
+            path = os.path.join(folder, f"prepared_{kind}_{filled}.{end}")
+            if filled:
+                source = made.get((kind, False)) or prepared_now(kind)
+                r = Run("prepare", ["write", *device, *CONTENT], tool=file_program, cwd=PC, disk=source, save=path, **drive); check(r, r.code == 0, "prepare")
+            else: path = prepared_now(kind)
+            made[kind, filled] = path
+        return made[kind, filled]
+def prepared_now(kind):
+    drive, device, end = BOTH[0] if kind == "sfd" else BOTH[1]
+    path = os.path.join(folder, f"prepared_{kind}_empty.{end}")
+    r = Run("prepare", ["format", *device, "--name", "test disk", "--id", "AB", "--force"], blank=1, save=path, **drive); check(r, r.code == 0, "prepare")
+    made[kind, False] = path; return path
+def both(name):
+    """The same test for an SFD-1001 and, with its ROM, a 1541."""
+    def add(function):
+        tests.append(("file SFD: " + name, False, functools.partial(function, "sfd", SFD, ["--device", "11"])))
+        tests.append(("file 1541: " + name, True, functools.partial(function, "1541", {}, [])))
+    return add
+def after(n, kind): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + (".d82" if kind == "sfd" else ".raw"))
+def intact(n, kind, drive, device, disk, names=CONTENT):
+    """Reads everything back; nothing may be missing, changed or extra."""
+    out = tempfile.mkdtemp(dir=folder)
+    r = File(n, ["read", *device, "*", "--to", out], disk=disk, **drive)
+    found = {f.lower(): open(os.path.join(out, f), "rb").read() for f in os.listdir(out)}
+    expected = {k: v for k, v in CONTENT.items() if k in names}
+    if "empty.usr" in found and len(found["empty.usr"]) <= 1: found["empty.usr"] = b""      # the DOS puts in one byte
+    check(r, {k.split("/")[-1]: v for k, v in found.items()} == expected, f"the disk holds {sorted(found)}, not {sorted(expected)}")
+    return r
+
+@both("write, list and read")
+def _(kind, drive, device, n):
+    disk = prepared(kind, True)
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, r.code == 0 and '"TEST DISK" (ID AB)' in r.text and "5 files" in r.text and '60  "BIG GAME"' in r.text and "USR" in r.text, "list")
+    check(r, ("4022" if kind == "sfd" else "578") + " blocks free" in r.text, "free space")
+    r = intact(n, kind, drive, device, disk); check(r, r.code == 0 and "5 files copied" in r.text, "perfect")
+@both("write at standard speed")
+def _(kind, drive, device, n):
+    disk = after(n, kind); r = File(n, ["write", *device, "--speed", "standard", *CONTENT], disk=prepared(kind, False), save=disk, **drive)
+    check(r, r.code == 0 and "5 files on the disk match" in r.text, "match"); intact(n, kind, drive, device, disk)
+@both("jam while writing")
+def _(kind, drive, device, n):
+    disk = after(n, kind)
+    for when in (9000, 14000, 22000):
+        r = File(n, ["write", *device, *CONTENT], disk=prepared(kind, False), save=disk, freeze_ms=when, **drive)
+        check(r, r.code == 0 and "Resetting" in r.text and "5 files on the disk match" in r.text, f"recover from a jam at {when}"); intact(n, kind, drive, device, disk)
+@both("Ctrl+C while writing")
+def _(kind, drive, device, n):
+    disk = after(n, kind)
+    for when in (9000, 14000):
+        r = File(n, ["write", *device, *CONTENT], disk=prepared(kind, False), save=disk, cancel_ms=when, **drive)
+        check(r, r.code == 4 and "removed from the disk" in r.text and "0 drive resets" in r.text, f"stop cleanly at {when}")
+        r = File(n, ["list", *device], disk=disk, **drive); check(r, "0 files" in r.text and ("4108" if kind == "sfd" else "664") + " blocks free" in r.text, "nothing left behind")
+@both("jam while reading")
+def _(kind, drive, device, n):
+    r = intact(n, kind, {**drive, "freeze_ms": 9000}, device, prepared(kind, True)); check(r, r.code == 0 and "got stuck 1 time" in r.text, "recover")
+@both("jam while listing")
+def _(kind, drive, device, n):
+    r = File(n, ["list", *device], disk=prepared(kind, True), freeze_ms=2350, **drive); check(r, r.code == 0 and r.text.count('"NOTES"') == 1 and "5 files" in r.text, "recover")
+@both("replace needs permission")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True)
+    r = File(n, ["write", *device, "notes.seq"], disk=source, save=disk, **drive); check(r, r.code == 3 and "already on the disk" in r.text and "Nothing was written" in r.text, "refuse"); intact(n, kind, drive, device, disk)
+    r = File(n, ["write", *device, "--force", "notes.seq", "tiny.prg"], disk=source, save=disk, **drive); check(r, r.code == 0 and "2 files" in r.text, "replace"); intact(n, kind, drive, device, disk)
+@both("delete")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True)
+    r = File(n, ["delete", *device, "*g*"], disk=source); check(r, r.code == 2 and "needs your permission" in r.text, "ask")
+    r = File(n, ["delete", *device, "*g*"], answer="no\n", disk=source, save=disk, **drive); check(r, r.code == 4 and "Nothing was deleted" in r.text, "obey"); intact(n, kind, drive, device, disk)
+    r = File(n, ["delete", *device, "big*", "N?TES"], answer="yes\n", disk=source, save=disk, **drive); check(r, r.code == 0 and "2 files deleted" in r.text, "delete"); intact(n, kind, drive, device, disk, ("tiny.prg", "empty.usr", "a_b.prg"))
+    r = File(n, ["delete", *device, "nothing"], answer="yes\n", disk=source, **drive); check(r, r.code == 1 and "No file on the disk is called nothing" in r.text, "explain")
+@both("write protected")
+def _(kind, drive, device, n):
+    r = File(n, ["write", *device, "tiny.prg"], disk=prepared(kind, False), protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text, "explain")
+    r = File(n, ["delete", *device, "*", "--force"], disk=prepared(kind, True), protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text and "0 files deleted" in r.text or "Nothing was deleted" in r.text, "explain")
+@both("disk too small")
+def _(kind, drive, device, n):
+    big = os.path.join(folder, f"huge{kind}.prg"); open(big, "wb").write(bytes((4109 if kind == "sfd" else 665) * 254))
+    r = File(n, ["write", *device, big], disk=prepared(kind, False), **drive); check(r, r.code == 3 and "does not fit" in r.text, "say so before writing")
+@both("no disk")
+def _(kind, drive, device, n):
+    for words in (["list"], ["read", "*"], ["write", "tiny.prg"], ["delete", "*", "--force"]):
+        r = File(n, words + device, **drive); check(r, r.code == 3 and "Is there a formatted disk" in r.text, "explain")
+@test("file 1541: fill the disk", rom=True)
+def _(n):
+    path = os.path.join(folder, "filler.prg"); data = generator.randbytes(664 * 254); open(path, "wb").write(data); disk = after(n, "1541")
+    r = File(n, ["write", path], disk=prepared("1541", False), save=disk); check(r, r.code == 0 and "matches" in r.text, "every last block")
+    r = File(n, ["list"], disk=disk); check(r, "0 blocks free" in r.text, "full")
+def altered(n, change):
+    """The SFD disk with one byte or more changed in the directory."""
+    data = bytearray(open(prepared("sfd", True), "rb").read()); start = sum(29 for _ in range(1, 39)) * 256 + 256
+    change(data, start); path = after(n, "sfd"); open(path, "wb").write(data); return path
+@test("file: strange directories")
+def _(n):
+    def entry(data, start, number, offset, value): data[start + number * 32 + offset] = value
+    def files(change): r = File(n, ["read", "--device", "11", "*", "--to", tempfile.mkdtemp(dir=folder)], disk=altered(n, change), **SFD); return r
+    r = files(lambda d, s: entry(d, s, 0, 2, 0x02)); check(r, r.code == 1 and "never finished" in r.text and "4 files copied" in r.text, "unfinished file")
+    r = files(lambda d, s: entry(d, s, 0, 3, 99 + 99)); check(r, r.code == 1 and "does not exist" in r.text and "4 files copied" in r.text, "impossible track")
+    r = files(lambda d, s: (entry(d, s, 0, 21, 5), entry(d, s, 0, 23, 1), entry(d, s, 0, 24, 5))); check(r, r.code == 1 and "GEOS" in r.text, "GEOS")
+    r = files(lambda d, s: (entry(d, s, 1, 5, ord("T")), entry(d, s, 2, 2, 0x82), d.__setitem__(slice(s + 37, s + 41), b"TINY"), entry(d, s, 1, 41 - 32, 0xa0), entry(d, s, 1, 2, 0x82))); check(r, "TINY~2.prg" in r.text and "5 files copied" in r.text, "same name twice")
+    r = files(lambda d, s: (entry(d, s, 0, 5, ord("/")), entry(d, s, 0, 6, 0xc9))); check(r, "_iG GAME.prg" in r.text and "could not be kept exactly" in r.text, "characters Windows does not take")
+    r = files(lambda d, s: (d.__setitem__(s, 39), d.__setitem__(s + 1, 1))); check(r, r.code in (0, 1) and "5 files copied" in r.text or "copied" in r.text, "directory in a circle")
+    r = files(lambda d, s: (d.__setitem__(s, 200), d.__setitem__(s + 1, 1))); check(r, r.code == 1 and "Part of the directory" in r.text, "directory leads nowhere")
+    locked = altered(n, lambda d, s: entry(d, s, 0, 2, 0xc2)); r = File(n, ["delete", "--device", "11", "--force", "*"], disk=locked, **SFD); check(r, r.code == 1 and "is locked" in r.text and "4 files deleted" in r.text, "locked")
+    star = altered(n, lambda d, s: entry(d, s, 0, 5, ord("*"))); r = File(n, ["delete", "--device", "11", "--force", "?ig game"], disk=star, **SFD); check(r, r.code == 1 and "special characters" in r.text and "Nothing was deleted" in r.text, "a name that would delete everything")
+@test("file: bad sector while reading")
+def _(n):
+    out = tempfile.mkdtemp(dir=folder); r = File(n, ["read", "--device", "11", "*", "--to", out], disk=prepared("sfd", True), errors="37:15:5", **SFD)
+    check(r, r.code == 1 and "data is damaged" in r.text and "4 files copied" in r.text and "BIG GAME.prg.partial" in os.listdir(out), "keep the rest")
+@test("file: bad spot while writing")
+def _(n):
+    r = File(n, ["write", "--device", "11", "big game.prg", "tiny.prg"], disk=prepared("sfd", False), errors="37:15:14", **SFD)
+    check(r, r.code == 1 and "DOES NOT MATCH" in r.text and "Writing again" in r.text and "1 file on the disk is not right" in r.text, "notice")
+@test("file: command line")
+def _(n):
+    open(os.path.join(PC, "this name is much too long.prg"), "w"); open(os.path.join(PC, "readme.txt"), "w")
+    for words, text in ((["write"], "which file"), (["read"], "which files"), (["burn"], "Unknown command"), (["list", "x"], "Not understood"), (["write", "missing.prg"], "no file called"), (["write", "q*.prg"], "no file called"),
+            (["write", "this name is much too long.prg"], "too long"), (["write", "readme.txt"], "Cannot tell what type"), (["write", "tiny.prg", "notes.seq", "--name", "x"], "one file at a time"),
+            (["write", "tiny.prg", "./tiny.prg"], "would both be called"), (["read", "*", "--to", "nowhere"], "no folder"), (["write", "tiny.prg", "--name", "a,b"], "cannot be used")):
+        r = File(n, words, disk=prepared("sfd", False), **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")
+    r = File(n, ["--help"]); check(r, r.code == 0 and "file delete" in r.text, "help")
+@test("file: names and types")
+def _(n):
+    disk = after(n, "sfd"); r = File(n, ["write", "--device", "11", "tiny.prg", "--name", "Hello World!", "--type", "seq"], disk=prepared("sfd", False), save=disk, **SFD); check(r, r.code == 0 and '"HELLO WORLD!" SEQ' in r.text, "obey")
+    r = File(n, ["read", "--device", "11", "hello*"], disk=disk, cwd=tempfile.mkdtemp(dir=folder), **SFD); check(r, r.code == 0 and "-> HELLO WORLD!.seq" in r.text, "match small letters")
+@test("file: existing file on the PC is safe")
+def _(n):
+    out = tempfile.mkdtemp(dir=folder); open(os.path.join(out, "TINY.prg"), "w").write("precious")
+    r = File(n, ["read", "--device", "11", "*", "--to", out], disk=prepared("sfd", True), **SFD); check(r, r.code == 1 and "already exists" in r.text and open(os.path.join(out, "TINY.prg")).read() == "precious", "skip")
+    r = File(n, ["read", "--device", "11", "tiny", "--to", out, "--force"], disk=prepared("sfd", True), **SFD); check(r, r.code == 0 and open(os.path.join(out, "TINY.prg")).read() == "x", "unless forced")
 
 
 def run_one(entry):

@@ -16,6 +16,7 @@ static void set_status(drive_ieee *d, int code, const char *text, int track, int
 void drive_ieee_power_on(drive_ieee *d)
 {
     d->lines = 0; d->data = 0; d->listening = d->talking = d->frozen = d->secondary_expected = d->opening = false;
+    d->entry = NULL;
     d->command_length = d->open_length = 0; d->accept_state = d->talk_state = 0;
     d->busy_until_us = d->now_us + 900000;
     set_status(d, 73, "CBM DOS V2.7 8250", 0, 0);
@@ -91,8 +92,127 @@ static void format_disk(drive_ieee *d, int drive, char *name)
     set_status(d, 0, " OK", 0, 0);
 }
 
+static uint8_t *sector_at(drive_ieee *d, int drive, int track, int sector)
+{
+    size_t block = (size_t)sector;
+    for (int t = 1; t < track; t++) block += (size_t)sectors_on_track(t);
+    return d->image[drive] + 256 * block;
+}
+
+/* A sector is in use if the directory leads there. Returns how many are free. */
+static int find_used(drive_ieee *d, int drive)
+{
+    int free_blocks = 0;
+    memset(d->used, 0, sizeof d->used);
+    for (int s = 1; s < 29; s++) {
+        uint8_t *directory = sector_at(d, drive, 39, s);
+        for (int at = 0; at < 256; at += 32) {
+            int t = directory[at + 3], k = directory[at + 4];
+            if (!directory[at + 2]) continue;
+            while (t >= 1 && t <= 77 * d->sides && k < sectors_on_track(t)) {
+                uint8_t *data = sector_at(d, drive, t, k);
+                size_t block = (size_t)(data - d->image[drive]) / 256;
+                if (d->used[block]) break;
+                d->used[block] = true; t = data[0]; k = data[1];
+            }
+        }
+        if (!directory[0]) break;
+    }
+    for (int t = 1, block = 0; t <= 77 * d->sides; t++) for (int s = 0; s < sectors_on_track(t); s++, block++) free_blocks += !d->used[block] && t != 38 && t != 39;
+    return free_blocks;
+}
+
+static bool next_free(drive_ieee *d, int drive, int *track, int *sector)
+{
+    for (int step = 0; step < 77 * d->sides; step++) {
+        int t = step < 37 ? 37 - step : step + 3;
+        if (t > 77 * d->sides) break;
+        for (int i = 0; i < sectors_on_track(t); i++) {
+            int s = (*sector + 5 + i) % sectors_on_track(t);
+            size_t block = (size_t)(sector_at(d, drive, t, s) - d->image[drive]) / 256;
+            if (!d->used[block]) { d->used[block] = true; *track = t; *sector = s; return true; }
+        }
+    }
+    return false;
+}
+
+/* Finds a file by name, or with name NULL an empty place for one. */
+static uint8_t *find_entry(drive_ieee *d, int drive, const uint8_t *name, size_t length)
+{
+    for (int s = 1; s < 29; s++) {
+        uint8_t *directory = sector_at(d, drive, 39, s);
+        for (int at = 0; at < 256; at += 32) {
+            if (!name) { if (!directory[at + 2]) return directory + at; continue; }
+            if (directory[at + 2] && !memcmp(directory + at + 5, name, length) && (length == 16 || directory[at + 5 + length] == 0xa0)) return directory + at;
+        }
+        if (!directory[0]) {
+            if (name || s == 28) return NULL;
+            directory[0] = 39; directory[1] = (uint8_t)(s + 1);
+            memset(sector_at(d, drive, 39, s + 1), 0, 256); sector_at(d, drive, 39, s + 1)[1] = 0xff;
+        }
+    }
+    return NULL;
+}
+
+/* "0:NAME,P,W" */
+static void open_file(drive_ieee *d)
+{
+    uint8_t *name = d->open_name + 2, *comma = memchr(d->open_name, ',', d->open_length);
+    int drive = d->open_name[0] == '1';
+    if (d->open_length < 4 || d->open_name[1] != ':' || !comma || comma + 4 != d->open_name + d->open_length) { set_status(d, 33, "SYNTAX ERROR", 0, 0); return; }
+    d->busy_until_us = d->now_us + 400000;
+    if (d->write_protected) { set_status(d, 26, "WRITE PROTECT ON", 39, 1); return; }
+    if (find_entry(d, drive, name, (size_t)(comma - name))) { set_status(d, 63, "FILE EXISTS", 0, 0); return; }
+    if (!find_used(d, drive)) { set_status(d, 72, "DISK FULL", 0, 0); return; }
+    d->entry = find_entry(d, drive, NULL, 0);
+    d->file_sector = 0; next_free(d, drive, &d->file_track, &d->file_sector);
+    memset(d->entry + 2, 0, 30); memset(d->entry + 5, 0xa0, 16);
+    memcpy(d->entry + 5, name, (size_t)(comma - name));
+    d->entry[2] = comma[1] == 'S' ? 1 : comma[1] == 'U' ? 3 : 2;
+    d->entry[3] = (uint8_t)d->file_track; d->entry[4] = (uint8_t)d->file_sector;
+    d->entry_drive = drive; d->file_count = 0; d->file_blocks = 0; d->file_full = false;
+    set_status(d, 0, " OK", 0, 0);
+}
+
+static void save_file_block(drive_ieee *d, bool last)
+{
+    int drive = d->entry_drive, next_track = 0, next_sector = d->file_sector;
+    uint8_t *out = sector_at(d, drive, d->file_track, d->file_sector);
+    size_t block = (size_t)(out - d->image[drive]) / 256;
+    bool spoiled = d->errors[drive] && d->errors[drive][block] == 14;        /* fails silently */
+    if (!last && !next_free(d, drive, &next_track, &next_sector)) { d->file_full = true; set_status(d, 72, "DISK FULL", 0, 0); return; }
+    memcpy(out + 2, d->file_block, 254);
+    out[0] = (uint8_t)next_track; out[1] = (uint8_t)(last ? d->file_count + 1 : next_sector);
+    if (spoiled) out[100] ^= 0xff;
+    d->file_track = next_track; d->file_sector = next_sector; d->file_count = 0; d->file_blocks++;
+    d->busy_until_us = d->now_us + 300000;
+}
+
+static void close_file(drive_ieee *d)
+{
+    if (!d->entry) return;
+    if (!d->file_full) {
+        if (!d->file_count) d->file_block[d->file_count++] = 13;
+        save_file_block(d, true);
+        d->entry[2] |= 0x80; d->entry[30] = (uint8_t)d->file_blocks; d->entry[31] = (uint8_t)(d->file_blocks >> 8);
+    }
+    d->entry = NULL;
+}
+
+static void scratch(drive_ieee *d, int drive, const uint8_t *name, size_t length)
+{
+    uint8_t *entry;
+    int count = 0;
+    d->busy_until_us = d->now_us + 1500000;
+    if (d->write_protected) { set_status(d, 26, "WRITE PROTECT ON", 39, 1); return; }
+    while ((entry = find_entry(d, drive, name, length)) != NULL && !(entry[2] & 0x40)) { entry[2] = 0; count++; }
+    set_status(d, 1, "FILES SCRATCHED", count, 0);
+}
+
 static void list_directory(drive_ieee *d, int drive)
 {
+    static const char types[][4] = { "DEL", "SEQ", "PRG", "USR", "REL", "???", "???", "???" };
+    int free_blocks;
     size_t blocks = 0, n;
     const uint8_t *header;
     uint8_t *out = d->listing;
@@ -105,8 +225,23 @@ static void list_directory(drive_ieee *d, int drive)
     memcpy(out, "\x01\x04\x01\x01", 4); out[4] = (uint8_t)drive; out[5] = 0; out[6] = 0x12; out[7] = '"';
     for (int i = 0; i < 16; i++) out[8 + i] = header[6 + i] == 0xa0 ? ' ' : header[6 + i];
     out[24] = '"'; out[25] = ' '; memcpy(out + 26, header + 24, 5); out[28] = ' '; out[31] = 0;
-    memcpy(out + 32, "\x01\x01\x25\x10", 4);                   /* 4133 */
-    memcpy(out + 36, "BLOCKS FREE.             \0\0\0", 28); n = 64;
+    n = 32;
+    for (int s = 1; s < 29; s++) {
+        const uint8_t *directory = sector_at(d, drive, 39, s);
+        for (int at = 0; at < 256 && n < sizeof d->listing - 64; at += 32) {
+            const uint8_t *e = directory + at;
+            char line[40], name[17] = "";
+            if (!e[2]) continue;
+            for (int i = 0; i < 16 && e[5 + i] != 0xa0; i++) name[i] = (char)e[5 + i], name[i + 1] = 0;
+            snprintf(line, sizeof line, " \"%s\"%*s%c%s%c", name, 17 - (int)strlen(name), "", e[2] & 0x80 ? ' ' : '*', types[e[2] & 7], e[2] & 0x40 ? '<' : ' ');
+            memset(out + n, ' ', 32); out[n] = out[n + 1] = 1; out[n + 2] = e[30]; out[n + 3] = e[31];
+            memcpy(out + n + 4, line, strlen(line) < 27 ? strlen(line) : 27); out[n + 31] = 0; n += 32;
+        }
+        if (!directory[0]) break;
+    }
+    free_blocks = find_used(d, drive);
+    out[n] = out[n + 1] = 1; out[n + 2] = (uint8_t)free_blocks; out[n + 3] = (uint8_t)(free_blocks >> 8);
+    memcpy(out + n + 4, "BLOCKS FREE.             \0\0\0", 28); n += 32;
     d->listing_length = n;
     set_status(d, 0, " OK", 0, 0);
 }
@@ -134,6 +269,8 @@ static void run_command(drive_ieee *d)
         d->buffer_position = (size_t)(b & 255); set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'N' && strchr(text, ':')) {
         format_disk(d, text[1] == '1', strchr(text, ':') + 1);
+    } else if (text[0] == 'S' && d->command_length > 3 && text[2] == ':') {
+        scratch(d, text[1] == '1', d->command + 3, d->command_length - 3);
     } else if (text[0] == 'I') {
         int drive = text[1] == '1';
         d->busy_until_us = d->now_us + 1000000;
@@ -153,6 +290,7 @@ static void finish_listening(drive_ieee *d)
     if (!d->listening) return;
     d->listening = false;
     if (d->opening && d->open_length && d->open_name[0] == '$') { d->opening = false; list_directory(d, d->open_length > 1 && d->open_name[1] == '1'); }
+    else if (d->opening && d->channel == 2 && d->open_length && d->open_name[0] != '#') { d->opening = false; open_file(d); }
     else if (d->opening) { d->opening = false; set_status(d, d->open_length && d->open_name[0] == '#' ? 0 : 33, d->open_length && d->open_name[0] == '#' ? " OK" : "SYNTAX ERROR", 0, 0); }
     else if (d->channel == 15 && d->command_length) run_command(d);
 }
@@ -169,7 +307,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
         d->channel = byte & 15;
         d->opening = (byte & 0xf0) == 0xf0;
         if (d->opening) d->open_length = 0;
-        if ((byte & 0xf0) == 0xe0) set_status(d, 0, " OK", 0, 0);
+        if ((byte & 0xf0) == 0xe0) { set_status(d, 0, " OK", 0, 0); if (d->channel == 2) close_file(d); }
         return;
     }
     if (!d->listening) return;
@@ -183,7 +321,11 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
     }
     if (d->opening) { if (d->open_length < sizeof d->open_name) d->open_name[d->open_length++] = byte; }
     else if (d->channel == 15) { if (d->command_length < 60) d->command[d->command_length++] = byte; }
-    else if (d->channel == 2) { d->buffer[d->buffer_position] = byte; d->buffer_position = (d->buffer_position + 1) & 255; }
+    else if (d->channel == 2 && d->entry) {
+        if (d->file_full) return;
+        if (d->file_count == 254) save_file_block(d, false);
+        if (d->entry && !d->file_full) d->file_block[d->file_count++] = byte;
+    } else if (d->channel == 2) { d->buffer[d->buffer_position] = byte; d->buffer_position = (d->buffer_position + 1) & 255; }
 }
 
 /* Next byte to send on the current channel; false if there is nothing to say. */

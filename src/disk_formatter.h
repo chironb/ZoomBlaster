@@ -13,6 +13,10 @@ typedef struct zb_disk_title {
  * ZB_DRIVE_ERROR: the disk is blank, missing or damaged; see status_text. */
 zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_free_space);
 
+/* The same, and calls on_line for each file: its size and the rest of the line,
+ * which is the name in quotes and the type. */
+zb_result zb_list_disk(zb_drive *drive, zb_disk_title *title, bool whole, void (*on_line)(void *context, int blocks, const uint8_t *text, int length), void *context);
+
 /* Commodore characters to plain text, without the padding at the end. */
 void zb_disk_text(char *to, const uint8_t *from, int length);
 
