@@ -24,7 +24,7 @@ const char *zb_prepare_disk_text(const char *typed, char *prepared, int size)
     return NULL;
 }
 
-static void copy_text(char *to, const uint8_t *from, int length)
+void zb_disk_text(char *to, const uint8_t *from, int length)
 {
     for (int i = 0; i < length; i++) {
         uint8_t c = from[i];
@@ -58,8 +58,8 @@ zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_fr
     result = zb_drive_close(drive, 0);
     if (result != ZB_OK) return result;
     if (got < 28 || listing[6] != 0x12 || listing[7] != '"') { zb_log("that is not a directory"); return ZB_DRIVE_SILENT; }
-    copy_text(title->name, listing + 8, 16);
-    copy_text(title->id, listing + 26, 2);
+    zb_disk_text(title->name, listing + 8, 16);
+    zb_disk_text(title->id, listing + 26, 2);
     if (with_free_space) {
         int at = 2, line = 2;
         while (at + 4 < got && (listing[at] || listing[at + 1])) {

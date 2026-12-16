@@ -13,6 +13,9 @@ typedef struct zb_disk_title {
  * ZB_DRIVE_ERROR: the disk is blank, missing or damaged; see status_text. */
 zb_result zb_read_disk_title(zb_drive *drive, zb_disk_title *title, bool with_free_space);
 
+/* Commodore characters to plain text, without the padding at the end. */
+void zb_disk_text(char *to, const uint8_t *from, int length);
+
 /* Turns what the user typed into a disk name or ID the DOS accepts. Returns
  * NULL, or what is wrong with it. `size` includes the final zero. */
 const char *zb_prepare_disk_text(const char *typed, char *prepared, int size);

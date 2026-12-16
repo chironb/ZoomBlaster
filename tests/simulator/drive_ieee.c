@@ -26,13 +26,14 @@ static void read_block(drive_ieee *d, int drive, int track, int sector)
     int block = 0, error = 1;
     static const struct { int code; const char *text; } text[16] = {
         [2] = {20, "READ ERROR"}, [3] = {21, "READ ERROR"}, [4] = {22, "READ ERROR"}, [5] = {23, "READ ERROR"},
-        [9] = {27, "READ ERROR"}, [11] = {29, "DISK ID MISMATCH"}, [15] = {74, "DRIVE NOT READY"} };
+        [7] = {22, "READ ERROR"}, [9] = {27, "READ ERROR"}, [11] = {29, "DISK ID MISMATCH"}, [15] = {74, "DRIVE NOT READY"} };
     if (d->freeze_at_block && ++d->blocks_read >= d->freeze_at_block) { d->frozen = true; d->freeze_at_block = 0; return; }
     if (track < 1 || track > 77 * d->sides || sector < 0 || sector >= sectors_on_track(track)) { set_status(d, 66, "ILLEGAL TRACK OR SECTOR", track, sector); return; }
     if (drive < 0 || drive >= d->drives || !d->image[drive]) { set_status(d, 74, "DRIVE NOT READY", 0, 0); return; }
     for (int t = 1; t < track; t++) block += sectors_on_track(t);
     block += sector;
     if (d->errors[drive]) error = d->errors[drive][block];
+    if (error == 14) error = 1;
     if (error == 1) {
         /* A turn takes 200 ms; wait until the sector comes round and has passed. */
         uint64_t sector_us = 200000 / (uint64_t)sectors_on_track(track), ready = d->now_us + d->job_delay_us;
@@ -44,6 +45,26 @@ static void read_block(drive_ieee *d, int drive, int track, int sector)
     d->buffer_position = 0;
     if (error == 1) set_status(d, 0, " OK", 0, 0);
     else set_status(d, text[error & 15].code, text[error & 15].text, track, sector);
+}
+
+/* U2: the sector is written when it comes round, and checked one turn later.
+ * Map value 7 is a spot that cannot hold data; 14 one that fails silently. */
+static void write_block(drive_ieee *d, int drive, int track, int sector)
+{
+    uint8_t written[256];
+    int block = sector, error = 1;
+    memcpy(written, d->buffer, 256);
+    for (int t = 1; t < track && t <= 77 * d->sides; t++) block += sectors_on_track(t);
+    if (drive >= 0 && drive < d->drives && d->errors[drive] && track >= 1 && track <= 77 * d->sides) error = d->errors[drive][block];
+    read_block(d, drive, track, sector);
+    memcpy(d->buffer, written, 256);
+    if (d->frozen || memcmp(d->status, "66", 2) == 0 || memcmp(d->status, "74", 2) == 0) return;
+    if (d->write_protected) { set_status(d, 26, "WRITE PROTECT ON", track, sector); return; }
+    d->busy_until_us += 200000;
+    if (error == 7) { set_status(d, 25, "WRITE ERROR", track, sector); return; }
+    if (error == 2 || error == 3) return;                       /* no header to write behind */
+    if (error != 14) memcpy(d->image[drive] + 256 * (size_t)block, written, 256);
+    set_status(d, 0, " OK", 0, 0);
 }
 
 /* Like the real thing: a full format fills the disk and takes 2.5 minutes, a
@@ -107,6 +128,8 @@ static void run_command(drive_ieee *d)
         d->status_position = 0; d->status_is_memory = true;
     } else if (sscanf(text, "U1:%d %d %d %d", &a, &b, &c, &e) == 4 || sscanf(text, "U1 %d %d %d %d", &a, &b, &c, &e) == 4) {
         read_block(d, b, c, e);
+    } else if (sscanf(text, "U2:%d %d %d %d", &a, &b, &c, &e) == 4) {
+        write_block(d, b, c, e);
     } else if (sscanf(text, "B-P:%d %d", &a, &b) == 2 || sscanf(text, "B-P %d %d", &a, &b) == 2) {
         d->buffer_position = (size_t)(b & 255); set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'N' && strchr(text, ':')) {
@@ -152,6 +175,7 @@ static void accept_byte(drive_ieee *d, uint8_t byte, bool attention)
     if (!d->listening) return;
     if (d->opening) { if (d->open_length < sizeof d->open_name) d->open_name[d->open_length++] = byte; }
     else if (d->channel == 15) { if (d->command_length < 60) d->command[d->command_length++] = byte; }
+    else if (d->channel == 2) { d->buffer[d->buffer_position] = byte; d->buffer_position = (d->buffer_position + 1) & 255; }
 }
 
 /* Next byte to send on the current channel; false if there is nothing to say. */

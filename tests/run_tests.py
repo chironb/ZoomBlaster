@@ -240,6 +240,100 @@ def _(n):
             (["--name", "A", "--id", "123"], "exactly 2"), (["--name", "A", "--id", "1,"], "may only have"), (["--name", "A", "--id", "12", "--quick"], "keeps the disk's old ID"), (["--name", "A", "file.d64"], ""):
         refused(Run(n, ["format", "--force"] + arguments, drive="sfd1001", disk=D82), words, 2)
 
+# ---- writing ----
+def titled(name, data, at, title): data = bytearray(data); data[at:at + len(title)] = title; path = os.path.join(folder, name); open(path, "wb").write(data); return path, bytes(data)
+TITLE = b"GAMES" + b"\xa0" * 13 + b"AB\xa02A" + b"\xa0" * 4
+G64, g64 = titled("games.d64", generator.randbytes(174848), d64_block(18, 0) * 256, b"\x12\x01A\0" + bytes(140) + TITLE)
+G82, g82 = titled("games.d82", generator.randbytes(1066496), 38 * 29 * 256, bytes(6) + TITLE)
+G80, g80 = titled("games.d80", generator.randbytes(533248), 38 * 29 * 256, bytes(6) + TITLE)
+def seconds_taken(r): return float(r.text.split("simulator: ")[1].split()[0])
+def wrote(r, blocks): check(r, r.code == 0 and f"Done: all {blocks} sectors on the disk match the file" in r.text, "write it")
+def on_disk(n, disk, expected, kind="d64", **more):
+    """Reads the simulated disk back with a fresh start of the program."""
+    r = Run(n + " back", ["read", "--force"], "back." + kind, disk=disk, **more); perfect(r, expected)
+
+@test("1541 write over a used disk", rom=True)
+def _(n):
+    disk = saved(n); r = Run(n, ["write", "--force", G64], disk=D64, save=disk)
+    wrote(r, 683); check(r, "Formatting" not in r.text and seconds_taken(r) < 400, "no need to format"); on_disk(n, disk, g64)
+@test("1541 write a blank disk", rom=True)
+def _(n):
+    disk = saved(n); r = Run(n, ["write", "--force", G64, "--log", saved(n) + ".log"], blank=1, save=disk)
+    wrote(r, 683); check(r, "Formatting" in r.text and "ZOOMBLASTER,AB" in open(saved(n) + ".log").read(), "format it with the ID from the file"); on_disk(n, disk, g64)
+@test("1541 write, standard speed", rom=True)
+def _(n): disk = saved(n); wrote(Run(n, ["write", "--force", "--speed", "standard", G64], disk=D64, save=disk), 683); on_disk(n, disk, g64)
+@test("1541 write without comparing", rom=True)
+def _(n):
+    disk = saved(n); r = Run(n, ["write", "--force", "--no-compare", G64], disk=D64, save=disk)
+    check(r, r.code == 0 and "not checked" in r.text and "Comparing" not in r.text and seconds_taken(r) < 200, "skip it"); on_disk(n, disk, g64)
+@test("1541 write repairs bad data", rom=True)
+def _(n): disk = saved(n); wrote(Run(n, ["write", "--force", G64], disk=D64, errors="1:5:5,18:7:4", save=disk), 683); on_disk(n, disk, g64)
+@test("1541 write, broken sector header", rom=True)
+def _(n):
+    disk = saved(n)
+    r = Run(n, ["write", "--force", "--retries", "1", G64], disk=D64, errors="10:3:2", save=disk)
+    check(r, r.code == 1 and "1 of 683 sectors are not right" in r.text and "Track 10 sector  3" in r.text and "Try again with --format" in r.text, "say which")
+    wrote(Run(n, ["write", "--force", "--format", G64], disk=disk, save=disk), 683); on_disk(n, disk, g64)
+@test("1541 write a disk with an unformatted track", rom=True)
+def _(n):
+    r = Run(n, ["write", "--force", "--retries", "0", G64], disk=D64, errors="20:0:3")
+    check(r, r.code == 1 and "19 of 683" in r.text and seconds_taken(r) < 500, "say which, without spending minutes on it")
+@test("1541 write a disk of another DOS version", rom=True)
+def _(n):
+    odd, _data = titled("odd.d64", g64, d64_block(18, 0) * 256 + 2, b"E"); disk = saved(n)
+    for speed in "auto", "standard": wrote(Run(n, ["write", "--force", "--speed", speed, G64], disk=odd, save=disk), 683)
+    on_disk(n, disk, g64)
+    wrote(Run(n, ["write", "--force", odd], disk=D64, save=disk), 683); on_disk(n, disk, _data)
+for label, when in (("early", 6000), ("while writing", 90000), ("while comparing", 250000)):
+    @test(f"1541 write, drive jams {label}", rom=True)
+    def _(n, when=when):
+        disk = saved(n); r = Run(n, ["write", "--force", G64], disk=D64, freeze_ms=when, save=disk)
+        wrote(r, 683); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g64)
+@test("1541 write, standard speed, drive jams", rom=True)
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", "--speed", "standard", G64], disk=D64, freeze_ms=100000, save=disk); wrote(r, 683); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g64)
+@test("1541 write, drive dies for good", rom=True)
+def _(n): r = Run(n, ["write", "--force", G64], disk=D64, dead_ms=60000); refused(r, "even after several resets"); check(r, "The disk is incomplete" in r.text, "warn")
+@test("1541 write cancel", rom=True)
+def _(n): r = Run(n, ["write", "--force", G64], disk=D64, cancel_ms=60000); refused(r, "The disk is incomplete", 4); check(r, "1 drive resets" in r.text, "leave the drive reset")
+@test("1541 write unplugged", rom=True)
+def _(n): refused(Run(n, ["write", "--force", G64], disk=D64, unplug_ms=60000), "disappeared from USB")
+@test("1541 write protected disk", rom=True)
+def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G64], disk=D64, protected=1, save=disk), "write protected"); on_disk(n, disk, d64)
+
+IEEE_DRIVE = dict(drive="sfd1001")
+@test("SFD-1001 write over a used disk")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, **IEEE_DRIVE); wrote(r, 4166); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("SFD-1001 write a blank disk")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], blank=1, save=disk, **IEEE_DRIVE); wrote(r, 4166); check(r, "Formatting" in r.text, "format first"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("8050 write")
+def _(n): disk = saved(n); wrote(Run(n, ["write", "--force", G80], disk=D80, save=disk, drive="8050"), 2083); on_disk(n, disk, g80, "d80", drive="8050")
+for block in (1, 900, 5000):
+    @test(f"SFD-1001 write, jams at block {block}")
+    def _(n, block=block): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, freeze_block=block, **IEEE_DRIVE); wrote(r, 4166); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("SFD-1001 write to a worn disk")
+def _(n):
+    r = Run(n, ["write", "--force", G82], disk=D82, errors="81:0:7,3:4:14", **IEEE_DRIVE)
+    check(r, r.code == 1 and "2 of 4166 sectors are not right" in r.text, "also notice a sector the drive was happy with")
+    check(r, "Track  3 sector  4: write did not verify" in r.text and "Track 81 sector  0" in r.text, "say which")
+@test("SFD-1001 write protected disk")
+def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G82], disk=D82, protected=1, save=disk, **IEEE_DRIVE), "write protected"); on_disk(n, disk, d82, "d82", **IEEE_DRIVE)
+@test("write keeps the tuning in the log")
+def _(n):
+    path = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", path, G82], disk=D82, **IEEE_DRIVE); log = open(path).read()
+    check(r, "using a gap of" in log and "only the remarks" in log and log.count("TUNING") >= 5, "keep the remarks"); check(r, float(log.splitlines()[5].split()[0]) < 10, "start at zero")
+@test("write asks first")
+def _(n):
+    refused(Run(n, ["write", G64], drive="sfd1001", disk=D82), "needs your permission", 2)
+    r = Run(n, ["write", G82], answer="no\n", disk=D82, **IEEE_DRIVE); check(r, r.code == 4 and "Nothing was erased" in r.text and 'called "GAMES" (ID AB)' in r.text, "obey")
+@test("write checks the file")
+def _(n):
+    def file(name, data): path = os.path.join(folder, name); open(path, "wb").write(data); return path
+    for path, words, code in (file("short.d64", g64[:-1]), "not a complete image", 2), (file("long.d64", g64 + bytes(21760)), "more than 35 tracks", 2), (file("empty.d64", b""), "not a complete image", 2), \
+            (os.path.join(folder, "missing.d64"), "no file called", 2), (os.path.join(folder, "games.txt"), "must end in", 2), (G64, "only .d82", 3):
+        refused(Run(n, ["write", "--force", path], disk=D82, **IEEE_DRIVE), words, code)
+    marked = file("marked.d82", g82 + b"\x01" * 4000 + b"\x05" * 2 + b"\x01" * 164)
+    r = Run(n, ["write", "--force", marked], disk=D82, **IEEE_DRIVE); wrote(r, 4166); check(r, "2 sectors could not be read when this image was made" in r.text, "mention it")
+
 
 def run_one(entry):
     name, rom, function = entry

@@ -11,7 +11,7 @@ output=../src/drivecode_1541.h
     echo " * See those files for their authors and license terms. */"
     echo "#include <stdint.h>"
 } > "$temporary/out.h"
-for name in turboread1541 s1; do
+for name in turboread1541 turbowrite1541 s1; do
     "${CA65:-ca65}" --feature labels_without_colons --feature pc_assignment --feature loose_char_term \
         -o "$temporary/$name.o" "$name.a65"
     "${LD65:-ld65}" --target none -o "$temporary/$name.bin" "$temporary/$name.o"

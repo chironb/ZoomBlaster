@@ -18,6 +18,8 @@ enum { ZB_SECTOR_UNREAD = 0, ZB_SECTOR_OK = 1, ZB_SECTOR_NOT_READY = 15 };
 
 const zb_disk_format *zb_format_from_filename(const char *filename);
 bool zb_format_fits_drive(const zb_disk_format *format, zb_drive_family family);
+/* Where the disk keeps its name (16 bytes) and, at *id_offset, its ID. */
+int zb_format_title_offset(const zb_disk_format *format, int *id_offset);
 const zb_disk_format *zb_format_usual_for(zb_drive_family family);
 int zb_format_sectors(const zb_disk_format *format, int track);
 int zb_format_block(const zb_disk_format *format, int track, int sector);

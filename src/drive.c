@@ -49,6 +49,9 @@ zb_result zb_drive_command(zb_drive *drive, const void *command, int length)
     return send_to(drive, BUS_CHANNEL | 15, command, length < 0 ? (int)strlen(command) : length);
 }
 
+zb_result zb_drive_write_channel(zb_drive *drive, int channel, const uint8_t *data, int length)
+{ return send_to(drive, BUS_CHANNEL | channel, data, length); }
+
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
 { return send_to(drive, BUS_OPEN | channel, (const uint8_t *)name, (int)strlen(name)); }
 

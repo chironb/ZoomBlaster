@@ -6,7 +6,7 @@ A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other s
 
 ZoomBlaster turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
-> **This is an early version.** So far it can read and format disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+> **This is an early version.** So far it can read, write and format disks. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
 
 ## What you need
 
@@ -27,6 +27,10 @@ Read a disk in drive 8:
 
     .\image read --device 8 mydisk.d64
 
+Write an image file to a disk. **This erases everything on the disk.** ZoomBlaster shows you the disk's name and asks first:
+
+    .\image write --device 8 mydisk.d64
+
 Format a disk. **This erases everything on it.** ZoomBlaster shows you the disk's name and asks first:
 
     .\image format --device 8 --name "MY DISK"
@@ -39,9 +43,19 @@ See all the options:
 
     .\image --help
 
+## Writing
+
+ZoomBlaster writes the whole image, then reads the whole disk back and compares it with the file. Sectors that do not match are written again. At the end it tells you if the disk matches, or which sectors do not.
+
+A blank disk is formatted first, all by itself. To format a used disk as well, add `--format`. That can help with an old or worn disk.
+
+To save time you can add `--no-compare`. Then the disk is not checked.
+
+Images with more than 35 tracks cannot be written yet.
+
 ## Formatting
 
-A new disk needs a full format. A 1541 takes about a minute and a half, an SFD-1001 about two and a half. The whole disk is written again.
+A new disk needs a full format. A 1541 takes about a minute and a half, an SFD-1001 almost three minutes. The whole disk is written again.
 
 A disk that this kind of drive has formatted before can be emptied in a few seconds:
 
@@ -64,7 +78,7 @@ The end of the file name tells ZoomBlaster what kind of disk it is.
 | `.d82` | SFD-1001, 8250 |
 | `.d67` | 2040, 3040 |
 
-The 1541 uses fast reading. The other drives use standard speed for now, which is slower.
+The 1541 uses fast reading and writing. The other drives use standard speed for now, which is slower.
 
 ## Using an SFD-1001 or another IEEE-488 drive
 

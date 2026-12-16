@@ -1,7 +1,7 @@
 /* ZoomBlaster "image": whole disks to and from image files.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "disk_formatter.h"
-#include "disk_reader.h"
+#include "disk_transfer.h"
 #include "log.h"
 #include "system.h"
 #include <stdio.h>
@@ -19,20 +19,23 @@ enum error_map { MAP_AUTO, MAP_ALWAYS, MAP_NEVER };
 typedef struct options {
     const char *verb, *filename, *log_filename, *name, *id;
     int device, unit, adapter, retries, sides;
-    bool standard_speed, force, verbose, end_stuck, quick;
+    bool standard_speed, force, verbose, end_stuck, quick, format_first, no_compare;
     enum error_map error_map;
 } options;
 
 static const char help[] =
-"ZoomBlaster image " ZOOMBLASTER_VERSION " - Commodore disks to image files, with a ZoomFloppy\n"
+"ZoomBlaster image " ZOOMBLASTER_VERSION " - Commodore disks to and from image files,\n"
+"with a ZoomFloppy\n"
 "\n"
 "  image detect                          Show the drives that are connected\n"
 "  image read --device 8 mydisk.d64      Read a whole disk into an image file\n"
+"  image write --device 8 mydisk.d64     Write an image file to a disk and check it.\n"
+"                                        ERASES EVERYTHING on the disk\n"
 "  image format --device 8 --name \"MY DISK\"\n"
 "                                        Format a disk. ERASES EVERYTHING on it\n"
 "  image reset                           Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
-"For read, the end of the file name picks the kind of disk:\n"
+"The end of the file name picks the kind of disk:\n"
 "  .d64  1541, 1541-II, 1571 (one side), 2031, 4040\n"
 "  .d71  1571 (both sides)      .d81  1581\n"
 "  .d80  8050                   .d82  SFD-1001, 8250       .d67  2040, 3040\n"
@@ -44,11 +47,18 @@ static const char help[] =
 "  --verbose        Show that log on the screen while working\n"
 "  --adapter N      With several ZoomFloppies: 0 (the default), 1, ...\n"
 "\n"
-"Options for read:\n"
+"Options for read and write:\n"
 "  --speed S        auto (the default: fast when possible) or standard\n"
 "  --retries N      Extra tries for bad sectors, 0 to 20 (default 2)\n"
+"\n"
+"Options for read:\n"
 "  --error-map M    auto (the default: only if sectors are bad), always or never\n"
 "  --force          Replace the image file if it already exists\n"
+"\n"
+"Options for write:\n"
+"  --format         Format the disk first. Blank disks are formatted anyway\n"
+"  --no-compare     Faster, but does not read the disk back to check it\n"
+"  --force          Do not ask before erasing\n"
 "\n"
 "Options for format:\n"
 "  --name NAME      Name of the disk, up to 16 characters\n"
@@ -88,6 +98,8 @@ static int parse(int count, char **words, options *o)
         if (!strcmp(word, "--version")) { puts("ZoomBlaster " ZOOMBLASTER_VERSION); return EXIT_PERFECT; }
         if (!strcmp(word, "--force")) { o->force = true; continue; }
         if (!strcmp(word, "--verbose")) { o->verbose = true; continue; }
+        if (!strcmp(word, "--format")) { o->format_first = true; continue; }
+        if (!strcmp(word, "--no-compare")) { o->no_compare = true; continue; }
         if (!strcmp(word, "--quick")) { o->quick = true; continue; }
         if (!strcmp(word, "--end-stuck")) { o->end_stuck = true; continue; }
         if (word[0] == '-' && word[1]) {
@@ -222,7 +234,7 @@ static bool ask_for_yes(const char *question)
 
 static int write_protected(void)
 {
-    fputs("The disk is write protected. Nothing was erased.\nUncover the notch on its edge to format it.\n", stderr);
+    fputs("The disk is write protected. Nothing was erased.\nUncover the notch on its edge to write to it.\n", stderr);
     return EXIT_FAILED;
 }
 
@@ -238,19 +250,83 @@ static int format_failed(const zb_drive *drive, int dos_error, bool quick)
     return EXIT_FAILED;
 }
 
+static int stopped_before_erasing(zb_result result)
+{
+    fprintf(stderr, "Stopped: %s. Nothing was erased.\n", zb_result_text(result));
+    return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED;
+}
+
+/* Says which disk is in the drive and makes sure it may be erased. Returns -1
+ * to carry on, or an exit code. *readable: it has a directory. */
+static int agree_to_erase(zb_drive *drive, const options *o, zb_disk_title *before, bool *readable)
+{
+    char question[200];
+    zb_result result;
+    /* Look first: the 1541 calls a protected disk just a "read error". */
+    int protected_disk = zb_drive_is_write_protected(drive);
+    if (protected_disk == 1) return write_protected();
+    result = protected_disk < 0 ? (zb_result)protected_disk : zb_read_disk_title(drive, before, false);
+    if (result != ZB_OK && result != ZB_DRIVE_ERROR) return stopped_before_erasing(result);
+    *readable = result == ZB_OK;
+    /* A 1541 says "74 drive not ready" both without a disk and with one that
+     * was never formatted, so that is no reason to stop here. */
+    if (!*readable && o->quick) return format_failed(drive, atoi(drive->status_text), true);
+    if (*readable) snprintf(question, sizeof question, "The disk in the drive is called \"%s\" (ID %s).\nThis ERASES EVERYTHING on it.", before->name, before->id);
+    else snprintf(question, sizeof question, "There is no readable disk in the drive. It may be blank, or made for another kind of drive.\nThis ERASES ANYTHING that may be on it.");
+    if (o->force) printf("%s\n", question);
+    else if (!ask_for_yes(question)) { puts("Nothing was erased."); return EXIT_CANCELLED; }
+    if (!*readable && (result = zb_forget_unreadable_disk(drive)) != ZB_OK) return stopped_before_erasing(result);
+    return -1;
+}
+
+/* Formats, while showing the time, and checks the result. expected_id is what
+ * the disk should have afterwards. Returns -1 if all is well. */
+static int do_format(zb_drive *drive, const options *o, const char *name, const char *id, const char *expected_id, int sides, unsigned long *seconds, zb_disk_title *after)
+{
+    zb_result result;
+    int dos_error = 0;
+    waiting_transport = drive->adapter->transport;
+    waiting_since = waiting_transport->now_ms(waiting_transport);
+    seconds_shown = -1;
+    if (zb_system_is_screen() && !o->verbose) zb_on_wait = show_waiting;
+    else { puts("Formatting..."); fflush(stdout); }
+    result = zb_format_disk(drive, name, id, sides, &dos_error);
+    if (zb_on_wait) putchar('\n');
+    zb_on_wait = NULL;
+    *seconds = (unsigned long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
+    if (result == ZB_DRIVE_ERROR) return format_failed(drive, dos_error, id == NULL);
+    if (result != ZB_OK) {
+        fprintf(stderr, "Stopped: %s.\nThe disk may be only partly formatted. Format it again before you use it.\n", zb_result_text(result));
+        return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED;
+    }
+    /* Do not take the drive's word for it. */
+    result = zb_read_disk_title(drive, after, true);
+    if (result != ZB_OK || strcmp(after->name, name) || strcmp(after->id, expected_id)) {
+        fputs("The drive says it worked, but the new directory does not read back correctly. Do not trust this disk.\n", stderr);
+        if (result == ZB_DRIVE_ERROR) fprintf(stderr, "The drive says: %s\n", drive->status_text);
+        return EXIT_FAILED;
+    }
+    return -1;
+}
+
+static void make_up_id(char *id)
+{
+    static const char letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    unsigned now = (unsigned)time(NULL);
+    id[0] = letters[now / 32 % 32]; id[1] = letters[now % 32]; id[2] = 0;
+}
+
 static int format_disk(zb_adapter *adapter, const options *o)
 {
-    static const char id_letters[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    char name[17], id[3], question[200];
+    char name[17], id[3];
     zb_disk_title before, after;
     zb_drive drive;
-    zb_result result;
-    int exit_code, dos_error = 0, protected_disk;
+    bool readable;
+    int exit_code, sides;
     unsigned long seconds;
 
     zb_prepare_disk_text(o->name, name, sizeof name);            /* checked before, in main */
-    if (o->id) zb_prepare_disk_text(o->id, id, sizeof id);
-    else { unsigned now = (unsigned)time(NULL); id[0] = id_letters[now / 32 % 32]; id[1] = id_letters[now % 32]; id[2] = 0; }
+    if (o->id) zb_prepare_disk_text(o->id, id, sizeof id); else make_up_id(id);
 
     exit_code = connect(adapter, o, &drive);
     if (exit_code >= 0) return exit_code;
@@ -259,46 +335,11 @@ static int format_disk(zb_adapter *adapter, const options *o)
         return EXIT_USAGE;
     }
     printf("Device %d: %s\n", o->device, drive.model);
-
-    /* Look first: the 1541 calls a protected disk just a "read error". */
-    protected_disk = zb_drive_is_write_protected(&drive);
-    if (protected_disk == 1) return write_protected();
-    result = protected_disk < 0 ? (zb_result)protected_disk : zb_read_disk_title(&drive, &before, false);
-    /* A 1541 says "74 drive not ready" both without a disk and with one that
-     * was never formatted, so that is no reason to stop here. */
-    if (result == ZB_DRIVE_ERROR && o->quick) return format_failed(&drive, atoi(drive.status_text), true);
-    if (result == ZB_OK) snprintf(question, sizeof question, "The disk in the drive is called \"%s\" (ID %s).\nThis ERASES EVERYTHING on it.", before.name, before.id);
-    else if (result == ZB_DRIVE_ERROR) snprintf(question, sizeof question, "There is no readable disk in the drive. It may be blank, or made for another kind of drive.\nThis ERASES ANYTHING that may be on it.");
-    else { fprintf(stderr, "Stopped: %s. Nothing was erased.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
-    if (o->force) printf("%s\n", question);
-    else if (!ask_for_yes(question)) { puts("Nothing was erased."); return EXIT_CANCELLED; }
-
-    if (result == ZB_DRIVE_ERROR && (result = zb_forget_unreadable_disk(&drive)) != ZB_OK) {
-        fprintf(stderr, "Stopped: %s. Nothing was erased.\n", zb_result_text(result));
-        return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED;
-    }
-
-    waiting_transport = adapter->transport;
-    waiting_since = waiting_transport->now_ms(waiting_transport);
-    seconds_shown = -1;
-    if (zb_system_is_screen() && !o->verbose) zb_on_wait = show_waiting;
-    else { puts("Formatting..."); fflush(stdout); }
-    result = zb_format_disk(&drive, name, o->quick ? NULL : id, o->sides ? o->sides : !strcmp(drive.model, "1570") ? 1 : 2, &dos_error);
-    if (zb_on_wait) putchar('\n');
-    zb_on_wait = NULL;
-    seconds = (unsigned long)((waiting_transport->now_ms(waiting_transport) - waiting_since) / 1000);
-    if (result == ZB_DRIVE_ERROR) return format_failed(&drive, dos_error, o->quick);
-    if (result != ZB_OK) {
-        fprintf(stderr, "Stopped: %s.\nThe disk may be only partly formatted. Format it again before you use it.\n", zb_result_text(result));
-        return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED;
-    }
-    /* Do not take the drive's word for it. */
-    result = zb_read_disk_title(&drive, &after, true);
-    if (result != ZB_OK || strcmp(after.name, name) || strcmp(after.id, o->quick ? before.id : id)) {
-        fputs("The drive says it worked, but the new directory does not read back correctly. Do not trust this disk.\n", stderr);
-        if (result == ZB_DRIVE_ERROR) fprintf(stderr, "The drive says: %s\n", drive.status_text);
-        return EXIT_FAILED;
-    }
+    exit_code = agree_to_erase(&drive, o, &before, &readable);
+    if (exit_code >= 0) return exit_code;
+    sides = o->sides ? o->sides : !strcmp(drive.model, "1570") ? 1 : 2;
+    exit_code = do_format(&drive, o, name, o->quick ? NULL : id, o->quick ? before.id : id, sides, &seconds, &after);
+    if (exit_code >= 0) return exit_code;
     printf("Done: \"%s\" (ID %s), %d blocks free (%lu:%02lu)\n", after.name, after.id, after.blocks_free, seconds / 60, seconds % 60);
     return EXIT_PERFECT;
 }
@@ -309,7 +350,7 @@ static display screen;
 
 static void finish_row(void) { if (screen.track) { if (screen.live) printf("\rTrack %3d  %s", screen.track, screen.row); else printf("Track %3d  %s", screen.track, screen.row); putchar('\n'); fflush(stdout); } screen.track = 0; }
 
-static void show_sector(zb_disk_reader *reader, int track, int sector, int code)
+static void show_sector(zb_disk_transfer *reader, int track, int sector, int code)
 {
     if (track != screen.track) {
         int sectors = zb_format_sectors(reader->format, track);
@@ -321,9 +362,9 @@ static void show_sector(zb_disk_reader *reader, int track, int sector, int code)
     if (screen.live) { printf("\rTrack %3d  %s", track, screen.row); fflush(stdout); }
 }
 
-static void show_notice(zb_disk_reader *reader, const char *text) { (void)reader; finish_row(); printf("  %s\n", text); fflush(stdout); }
+static void show_notice(zb_disk_transfer *reader, const char *text) { (void)reader; finish_row(); printf("  %s\n", text); fflush(stdout); }
 
-static bool write_image(const char *filename, const zb_disk_reader *reader, bool with_map)
+static bool write_image(const char *filename, const zb_disk_transfer *reader, bool with_map)
 {
     char temporary[1100];
     size_t blocks = (size_t)zb_format_blocks(reader->format);
@@ -340,10 +381,21 @@ static bool write_image(const char *filename, const zb_disk_reader *reader, bool
     return good;
 }
 
+static void list_bad_sectors(const zb_disk_transfer *transfer)
+{
+    for (int track = 1, block = 0, shown = 0; track <= transfer->format->tracks; track++)
+        for (int sector = 0; sector < zb_format_sectors(transfer->format, track); sector++, block++)
+            if (transfer->codes[block] != ZB_SECTOR_OK) {
+                int dos = zb_dos_error_from_code(transfer->codes[block]);
+                if (shown++ < 30) printf("  Track %2d sector %2d: %s (error %d)\n", track, sector, zb_dos_error_meaning(dos), dos);
+                else if (shown == 31) puts("  ... and more");
+            }
+}
+
 static int read_disk(zb_adapter *adapter, const options *o)
 {
     const zb_disk_format *format = zb_format_from_filename(o->filename);
-    zb_disk_reader reader = { 0 };
+    zb_disk_transfer reader = { 0 };
     zb_drive drive;
     zb_result result;
     char partial[1100];
@@ -380,13 +432,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
         if (!write_image(o->filename, &reader, with_map)) { fprintf(stderr, "Could not write %s\n", o->filename); goto done; }
         if (bad) {
             printf("\nFinished with %d bad sector%s out of %d:\n", bad, bad == 1 ? "" : "s", blocks);
-            for (int track = 1, block = 0, shown = 0; track <= format->tracks; track++)
-                for (int sector = 0; sector < zb_format_sectors(format, track); sector++, block++)
-                    if (reader.codes[block] != ZB_SECTOR_OK) {
-                        int dos = zb_dos_error_from_code(reader.codes[block]);
-                        if (shown++ < 30) printf("  Track %2d sector %2d: %s (error %d)\n", track, sector, zb_dos_error_meaning(dos), dos);
-                        else if (shown == 31) puts("  ... and more");
-                    }
+            list_bad_sectors(&reader);
             printf("Bad sectors are zeros in the image%s.\n", with_map ? ", and marked in its error map" : "");
         } else printf("\nAll %d sectors read perfectly.\n", blocks);
         printf("Saved %s (%lu:%02lu)\n", o->filename, seconds / 60, seconds % 60);
@@ -411,6 +457,123 @@ done:
     return exit_code;
 }
 
+/* ---- writing ---- */
+static void show_job(zb_disk_transfer *transfer, zb_transfer_job job, bool again)
+{
+    (void)transfer;
+    finish_row();
+    if (job == ZB_JOB_WRITE) puts(again ? "Writing again" : "Writing");
+    else puts(again ? "Comparing again" : "Comparing the disk with the file");
+    fflush(stdout);
+}
+
+/* Loads the whole image. *marked_bad: sectors that could not be read when it
+ * was made. Returns NULL after saying what is wrong. */
+static uint8_t *load_image(const char *filename, const zb_disk_format *format, int *marked_bad)
+{
+    size_t blocks = (size_t)zb_format_blocks(format), size;
+    uint8_t *data = malloc(blocks * 257 + 1);
+    FILE *file = fopen(filename, "rb");
+    *marked_bad = 0;
+    if (!file) { fprintf(stderr, "Cannot open %s\n", filename); free(data); return NULL; }
+    if (!data) { fputs("Out of memory.\n", stderr); fclose(file); return NULL; }
+    size = fread(data, 1, blocks * 257 + 1, file);
+    fclose(file);
+    if (size == blocks * 256 || size == blocks * 257) {
+        for (size_t i = blocks * 256; i < size; i++) *marked_bad += data[i] > ZB_SECTOR_OK;
+        return data;
+    }
+    fprintf(stderr, "%s is not a complete image of a %s.\n", filename, format->description);
+    if (!strcmp(format->extension, "d64") && size > blocks * 256)
+        fputs("It is too long. Images with more than 35 tracks cannot be written yet.\n", stderr);
+    else fprintf(stderr, "It should be %lu bytes long, or %lu with an error map.\n", (unsigned long)blocks * 256, (unsigned long)blocks * 257);
+    free(data);
+    return NULL;
+}
+
+static int write_disk(zb_adapter *adapter, const options *o)
+{
+    const zb_disk_format *format = zb_format_from_filename(o->filename);
+    zb_disk_transfer writer = { 0 };
+    zb_disk_title before, after;
+    zb_drive drive;
+    zb_result result;
+    char name[17], id[3], typed_id[3] = "";
+    bool readable;
+    int blocks = zb_format_blocks(format), marked_bad, bad = 0, exit_code, name_at, id_at;
+    unsigned long seconds;
+    uint64_t started;
+
+    writer.data = load_image(o->filename, format, &marked_bad);
+    if (!writer.data) return EXIT_USAGE;
+    writer.codes = malloc((size_t)blocks);
+    exit_code = EXIT_FAILED;
+    if (!writer.codes) { fputs("Out of memory.\n", stderr); goto done; }
+    name_at = zb_format_title_offset(format, &id_at);
+    zb_disk_text(name, writer.data + name_at, 16);
+    zb_disk_text(id, writer.data + id_at, 2);
+
+    exit_code = connect(adapter, o, &drive);
+    if (exit_code >= 0) goto done;
+    exit_code = EXIT_FAILED;
+    if (!zb_format_fits_drive(format, drive.family)) {
+        fprintf(stderr, "Device %d is a %s. It cannot write a .%s image, only .%s.\n",
+                o->device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
+        goto done;
+    }
+    printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", o->device, drive.model, o->filename, format->description, name, id);
+    if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
+    exit_code = agree_to_erase(&drive, o, &before, &readable);
+    if (exit_code >= 0) goto done;
+    exit_code = EXIT_FAILED;
+
+    started = adapter->transport->now_ms(adapter->transport);
+    if (!readable || o->format_first) {
+        /* Every sector gets stamped with the ID while formatting, so use the
+         * right one if it can be typed. The name is replaced later anyway. */
+        memcpy(typed_id, writer.data + id_at, 2);
+        if (strlen(typed_id) != 2 || zb_prepare_disk_text(typed_id, id, sizeof id)) make_up_id(id);
+        exit_code = do_format(&drive, o, "ZOOMBLASTER", id, id, !strcmp(format->extension, "d71") ? 2 : 1, &seconds, &after);
+        if (exit_code >= 0) goto done;
+        exit_code = EXIT_FAILED;
+    }
+
+    writer.drive = &drive; writer.format = format; writer.allow_fast = !o->standard_speed; writer.retries = o->retries;
+    writer.skip_compare = o->no_compare;
+    writer.on_job = show_job; writer.on_sector = show_sector; writer.on_notice = show_notice;
+    memset(&screen, 0, sizeof screen);
+    screen.live = zb_system_is_screen() && !o->verbose;
+    result = zb_write_disk(&writer);
+    finish_row();
+    seconds = (unsigned long)((adapter->transport->now_ms(adapter->transport) - started) / 1000);
+
+    if (result == ZB_OK) {
+        for (int i = 0; i < blocks; i++) bad += writer.codes[i] != ZB_SECTOR_OK;
+        if (bad) {
+            printf("\nFinished, but %d of %d sectors %s:\n", bad, blocks, o->no_compare ? "could not be written" : "are not right on the disk");
+            list_bad_sectors(&writer);
+            puts(readable && !o->format_first ? "Try again with --format. If that does not help, the disk is worn out or damaged."
+                                              : "The disk is worn out or damaged. Use another one.");
+        } else if (o->no_compare) printf("\nAll %d sectors written, but not checked (%lu:%02lu)\n", blocks, seconds / 60, seconds % 60);
+        else printf("\nDone: all %d sectors on the disk match the file (%lu:%02lu)\n", blocks, seconds / 60, seconds % 60);
+        if (writer.rewritten > 0) printf("%d of them had to be written more than once. That disk may be getting old.\n", writer.rewritten);
+        if (writer.jams) printf("The drive got stuck %d time%s and was freed each time.\n", writer.jams, writer.jams == 1 ? "" : "s");
+        exit_code = bad ? EXIT_BAD_SECTORS : EXIT_PERFECT;
+    } else if (writer.write_protected) {
+        exit_code = write_protected();
+    } else {
+        if (result == ZB_CANCELLED) { puts("\nCancelled."); exit_code = EXIT_CANCELLED; }
+        else if (result == ZB_DRIVE_ERROR) fprintf(stderr, "\nThe drive says: %s\nIs the disk still in it, with the door closed?\n", drive.status_text);
+        else if (result == ZB_DRIVE_SILENT) fputs("\nStopped: the drive does not answer, even after several resets.\nCheck its power and cable, then try again.\n", stderr);
+        else if (result == ZB_STUCK) fputs("\nStopped: the drive comes back after each reset, but then gets stuck again at once.\n", stderr);
+        else fprintf(stderr, "\nStopped: %s.\n", zb_result_text(result));
+        puts(writer.job == ZB_JOB_WRITE ? "The disk is incomplete. Write it again before you use it." : "The disk was written, but not completely checked.");
+    }
+done:
+    free(writer.data); free(writer.codes);
+    return exit_code;
+}
+
 static bool file_exists(const char *filename) { FILE *file = fopen(filename, "rb"); if (file) fclose(file); return file != NULL; }
 
 static int run(const options *o)
@@ -425,12 +588,12 @@ static int run(const options *o)
     if (result != ZB_OK) { explain_open_failure(result); exit_code = EXIT_FAILED; }
     else {
         if (adapter.was_interrupted) puts("An earlier program left the ZoomFloppy stuck. Freed it.");
-        exit_code = !strcmp(o->verb, "read") ? read_disk(&adapter, o) : !strcmp(o->verb, "format") ? format_disk(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter) : detect(&adapter);
+        exit_code = !strcmp(o->verb, "read") ? read_disk(&adapter, o) : !strcmp(o->verb, "write") ? write_disk(&adapter, o) : !strcmp(o->verb, "format") ? format_disk(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter) : detect(&adapter);
         zb_adapter_close(&adapter);
     }
     if (o->log_filename) snprintf(log_name, sizeof log_name, "%s", o->log_filename);
     else if (o->filename && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED)))
-        snprintf(log_name, sizeof log_name, "%s.log", o->filename);
+        snprintf(log_name, sizeof log_name, !strcmp(o->verb, "write") ? "%s.write.log" : "%s.log", o->filename);
     else if (!strcmp(o->verb, "format") && exit_code == EXIT_FAILED) snprintf(log_name, sizeof log_name, "image-format.log");
     if (log_name[0]) {
         if (zb_log_save(log_name)) printf("The log is in %s\n", log_name);
@@ -446,12 +609,14 @@ int main(int count, char **words)
     o.device = 8; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
-    if (strcmp(o.verb, "read") && strcmp(o.verb, "detect") && strcmp(o.verb, "reset") && strcmp(o.verb, "format")) return usage_error("Unknown command", o.verb);
-    if (!strcmp(o.verb, "read")) {
+    if (strcmp(o.verb, "read") && strcmp(o.verb, "write") && strcmp(o.verb, "detect") && strcmp(o.verb, "reset") && strcmp(o.verb, "format")) return usage_error("Unknown command", o.verb);
+    if (!strcmp(o.verb, "read") || !strcmp(o.verb, "write")) {
+        bool writing = o.verb[0] == 'w';
         if (!o.filename) return usage_error("Please give a file name, for example mydisk.d64", NULL);
         if (strlen(o.filename) > 1000) return usage_error("That file name is too long", NULL);
         if (!zb_format_from_filename(o.filename)) return usage_error("The file name must end in .d64, .d71, .d81, .d80, .d82 or .d67", o.filename);
-        if (!o.force && file_exists(o.filename)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.filename); return EXIT_USAGE; }
+        if (writing && !file_exists(o.filename)) { fprintf(stderr, "There is no file called %s\n", o.filename); return EXIT_USAGE; }
+        if (!writing && !o.force && file_exists(o.filename)) { fprintf(stderr, "%s already exists. Choose another name, or add --force to replace it.\n", o.filename); return EXIT_USAGE; }
     } else if (o.filename) return usage_error("Not understood", o.filename);
 
     if (!strcmp(o.verb, "format")) {
@@ -462,8 +627,9 @@ int main(int count, char **words)
         if (o.quick && o.id) return usage_error("A quick format keeps the disk's old ID. Leave out --id, or leave out --quick", NULL);
         if (o.id && strlen(o.id) != 2) return usage_error("The ID must be exactly 2 characters", o.id);
         if (o.id && (problem = zb_prepare_disk_text(o.id, checked, 3)) != NULL) { fprintf(stderr, "The ID %s.\n", problem); return EXIT_USAGE; }
-        if (!o.force && !zb_system_can_ask()) return usage_error("Formatting needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
     }
+    if ((!strcmp(o.verb, "format") || !strcmp(o.verb, "write")) && !o.force && !zb_system_can_ask())
+        return usage_error("Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
 
     zb_log_start(o.verbose);
     zb_log("ZoomBlaster image %s, %s", ZOOMBLASTER_VERSION, o.verb);

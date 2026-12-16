@@ -41,6 +41,16 @@ const zb_disk_format *zb_format_usual_for(zb_drive_family family)
     }
 }
 
+int zb_format_title_offset(const zb_disk_format *format, int *id_offset)
+{
+    int block, name;
+    if (!strcmp(format->extension, "d81")) { block = zb_format_block(format, 40, 0); name = 4; *id_offset = 22; }
+    else if (!strcmp(format->extension, "d80") || !strcmp(format->extension, "d82")) { block = zb_format_block(format, 39, 0); name = 6; *id_offset = 24; }
+    else { block = zb_format_block(format, 18, 0); name = 0x90; *id_offset = 0xa2; }
+    *id_offset += 256 * block;
+    return 256 * block + name;
+}
+
 bool zb_format_fits_drive(const zb_disk_format *format, zb_drive_family family)
 {
     const char *e = format->extension;
