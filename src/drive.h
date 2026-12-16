@@ -42,6 +42,8 @@ zb_result zb_drive_command(zb_drive *drive, const void *command, int length);
 /* Reads the error channel: returns the DOS error number or a negative zb_result. */
 int zb_drive_status(zb_drive *drive, int timeout_ms);
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name);
+/* The same for a name that may hold any byte. */
+zb_result zb_drive_open_bytes(zb_drive *drive, int channel, const uint8_t *name, int length);
 zb_result zb_drive_close(zb_drive *drive, int channel);
 zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int length);
 

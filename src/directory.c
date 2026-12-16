@@ -33,6 +33,7 @@ static void take_entry(zb_directory_entry *e, const uint8_t *raw, int track, int
     memcpy(e->name, raw + 5, (size_t)e->name_length);
     zb_disk_text(e->text, e->name, e->name_length);
     e->record_length = e->type == ZB_TYPE_REL ? raw[23] : 0;
+    if (e->type == ZB_TYPE_REL) { e->index_track = raw[21]; e->index_sector = raw[22]; }
     /* GEOS files have more parts than the one the directory points to. */
     e->is_geos = e->type != ZB_TYPE_REL && raw[21] && raw[24] && (raw[23] == 1 || e->type == ZB_TYPE_USR);
     e->blocks = raw[30] | raw[31] << 8;

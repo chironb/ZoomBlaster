@@ -122,6 +122,8 @@ zb_result zb_drive_end_sending(zb_drive *drive) { return release(drive, UNLISTEN
 zb_result zb_drive_open(zb_drive *drive, int channel, const char *name)
 { return send_to(drive, BUS_OPEN | channel, (const uint8_t *)name, (int)strlen(name)); }
 
+zb_result zb_drive_open_bytes(zb_drive *drive, int channel, const uint8_t *name, int length) { return send_to(drive, BUS_OPEN | channel, name, length); }
+
 zb_result zb_drive_close(zb_drive *drive, int channel)
 {
     zb_result result = address(drive, BUS_LISTEN, BUS_CLOSE | channel, ZB_PATIENCE_SHORT_MS);

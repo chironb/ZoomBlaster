@@ -5,6 +5,7 @@
 #include "disk_formatter.h"
 #include "file_writer.h"
 #include "log.h"
+#include "relative.h"
 #include "system.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@ typedef struct options {
     int name_count, retries;
     const char *folder, *new_name;
     int type;                            /* -1: from the file name */
+    int record_length;
     bool standard_speed, no_compare;
 } options;
 
@@ -54,9 +56,15 @@ static const char help[] =
 "\n"
 "Options for write:\n"
 "  --name NAME      Name on the disk, up to 16 characters. One file only\n"
-"  --type T         prg, seq or usr. Normally the end of the file name tells:\n"
-"                   .prg, .seq or .usr\n"
+"  --type T         prg, seq, usr or rel. Normally the end of the file name tells:\n"
+"                   .prg, .seq, .usr or .rel\n"
+"  --record-length N  For .rel files, which do not say how long their records are.\n"
+"                   Files ending in .R00 do, so use those if you can\n"
 "  --no-compare     Faster, but does not read the file back to check it\n"
+"\n"
+"REL files are saved as .R00 files, which also hold the exact name and the record\n"
+"length. VICE knows them too. Files ending in .P00, .S00 or .U00 can be written\n"
+"as well.\n"
 "\n"
 "Options for delete:\n"
 "  --force          Do not ask before deleting\n"
@@ -75,7 +83,7 @@ static bool same_text(const char *a, const char *b)
 }
 
 static int type_from(const char *text)
-{ return same_text(text, "prg") ? ZB_TYPE_PRG : same_text(text, "seq") ? ZB_TYPE_SEQ : same_text(text, "usr") ? ZB_TYPE_USR : -1; }
+{ return same_text(text, "prg") ? ZB_TYPE_PRG : same_text(text, "seq") ? ZB_TYPE_SEQ : same_text(text, "usr") ? ZB_TYPE_USR : same_text(text, "rel") ? ZB_TYPE_REL : -1; }
 
 /* Returns -1 to carry on, or an exit code. */
 static int parse(int count, char **words, options *o)
@@ -93,6 +101,7 @@ static int parse(int count, char **words, options *o)
             if (!strcmp(word, "--to")) o->folder = value;
             else if (!strcmp(word, "--name")) o->new_name = value;
             else if (!strcmp(word, "--retries")) good = good && zb_parse_number(value, 0, 20, &o->retries);
+            else if (!strcmp(word, "--record-length")) good = good && zb_parse_number(value, 1, 254, &o->record_length);
             else if (!strcmp(word, "--type")) good = good && (o->type = type_from(value)) >= 0;
             else if (!strcmp(word, "--speed")) { good = good && (!strcmp(value, "auto") || !strcmp(value, "standard")); o->standard_speed = good && value[0] == 's'; }
             else known = false;
@@ -281,6 +290,24 @@ static const char *reason_to_skip(const zb_directory_entry *e)
     return NULL;
 }
 
+/* The file format of the emulators PC64 and VICE: a heading with the exact name
+ * and the record length, then the contents. Also used for .P00, .S00, .U00. */
+enum { HEADER_SIZE = 26, HEADER_NAME = 8, HEADER_RECORD_LENGTH = 25 };
+static const char header_magic[8] = "C64File";
+
+static bool add_header(const zb_directory_entry *entry, uint8_t **data, size_t *size)
+{
+    uint8_t *more = realloc(*data, *size + HEADER_SIZE);
+    if (!more) return false;
+    memmove(more + HEADER_SIZE, more, *size);
+    memset(more, 0, HEADER_SIZE);
+    memcpy(more, header_magic, sizeof header_magic);
+    memcpy(more + HEADER_NAME, entry->name, (size_t)entry->name_length);
+    more[HEADER_RECORD_LENGTH] = (uint8_t)entry->record_length;
+    *data = more; *size += HEADER_SIZE;
+    return true;
+}
+
 static int read_files(zb_adapter *adapter, const options *o)
 {
     bool chosen[ZB_MAX_FILES] = { false };
@@ -303,6 +330,7 @@ static int read_files(zb_adapter *adapter, const options *o)
         progress p = { .blocks = entry->blocks, .live = zb_system_is_screen() && !o->common.verbose };
         uint8_t *data;
         size_t size;
+        int blocks;
         bool changed;
         if (!chosen[i]) continue;
         snprintf(p.label, sizeof p.label, "\"%s\" %s", entry->text, zb_type_name(entry->type));
@@ -312,7 +340,7 @@ static int read_files(zb_adapter *adapter, const options *o)
         for (int again = 2, k = 0; k < given; k++)               /* two names may look the same here */
             if (same_text(used[k], name)) { char *end = strchr(name, '~'); if (end) *end = 0; snprintf(name + strlen(name), 5, "~%d", again++); changed = true; k = -1; }
         strcpy(used[given++], name);
-        for (char *c = strcpy(text, zb_type_name(entry->type)); *c; c++) *c = (char)tolower((unsigned char)*c);
+        for (char *c = strcpy(text, entry->type == ZB_TYPE_REL ? "R00" : zb_type_name(entry->type)); *c; c++) if (entry->type != ZB_TYPE_REL) *c = (char)tolower((unsigned char)*c);
         if (snprintf(path, sizeof path, "%s%s%s.%s", folder, slash, name, text) >= (int)sizeof path) path[0] = 0;
         if (!o->common.force && zb_file_exists(path)) {
             snprintf(text, sizeof text, "skipped: %.200s already exists. Add --force to replace it", path);
@@ -320,9 +348,11 @@ static int read_files(zb_adapter *adapter, const options *o)
         }
 
         result = zb_read_file(&s->transfer, entry, &data, &size, problem, sizeof problem, show_blocks, &p);
+        blocks = zb_blocks_needed(size);
+        if (result == ZB_OK && entry->type == ZB_TYPE_REL && !add_header(entry, &data, &size)) result = ZB_OUT_OF_MEMORY;
         if (result == ZB_OK && !problem[0]) {
             if (save_file(path, data, size)) {
-                snprintf(text, sizeof text, "-> %.200s, %d block%s", path, zb_blocks_needed(size), plural(zb_blocks_needed(size)));
+                snprintf(text, sizeof text, "-> %.200s, %d block%s", path, blocks, plural(blocks));
                 if (entry->type == ZB_TYPE_REL) snprintf(text + strlen(text), sizeof text - strlen(text), ", records of %d bytes", entry->record_length);
                 show_result(&p, text); copied++; changed_names += changed;
             } else { snprintf(text, sizeof text, "could not be saved as %.200s", path); show_result(&p, text); failed++; }
@@ -332,7 +362,7 @@ static int read_files(zb_adapter *adapter, const options *o)
             show_result(&p, text);
             if (size) {
                 strcat(path, ".partial");
-                if (save_file(path, data, size)) printf("  The first %d blocks are in %s\n", zb_blocks_needed(size), path);
+                if (save_file(path, data, size)) printf("  The first %d blocks are in %s\n", blocks, path);
             }
         } else if (p.live) putchar('\n');
         free(data);
@@ -355,13 +385,38 @@ static int read_files(zb_adapter *adapter, const options *o)
 
 /* ---- write ---- */
 typedef struct outgoing {
-    char *path, name[ZB_NAME_LENGTH + 1];
-    int type, blocks;
+    char *path, name[ZB_NAME_LENGTH + 1], text[ZB_NAME_LENGTH + 1];   /* text: the name, to show */
+    int type, blocks, record_length;
     uint8_t *data;
     size_t size;
     const char *state;                   /* NULL until it is clear what happened */
     bool good;
 } outgoing;
+
+/* Reads the whole file into memory. */
+static bool load_outgoing(outgoing *f)
+{
+    FILE *file;
+    long size;
+    if (zb_system_is_folder(f->path)) { fprintf(stderr, "%s is a folder.\n", f->path); return false; }
+    file = fopen(f->path, "rb");
+    if (!file) { fprintf(stderr, "There is no file called %s\n", f->path); return false; }
+    size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+    if (size > 4166 * 254L) { fprintf(stderr, "%s is too big for any Commodore disk.\n", f->path); fclose(file); return false; }
+    f->size = size < 0 ? 0 : (size_t)size;
+    f->data = malloc(f->size + 256);                 /* and room to fill up the last record */
+    if (size < 0 || !f->data || fseek(file, 0, SEEK_SET) || fread(f->data, 1, f->size, file) != f->size) { fprintf(stderr, "Cannot read %s\n", f->path); fclose(file); return false; }
+    fclose(file);
+    return true;
+}
+
+/* .P00, .S01, .U00, .R00 ...: returns the type, or -1 for another ending. */
+static int type_from_header_file(const char *ending)
+{
+    static const char letters[] = "SPUR";
+    const char *letter = ending[0] ? strchr(letters, toupper((unsigned char)ending[0])) : NULL;
+    return letter && isdigit((unsigned char)ending[1]) && isdigit((unsigned char)ending[2]) && !ending[3] ? ZB_TYPE_SEQ + (int)(letter - letters) : -1;
+}
 
 /* Loads one file and works out its name and type on the disk. */
 static bool prepare_outgoing(const options *o, outgoing *f)
@@ -369,43 +424,55 @@ static bool prepare_outgoing(const options *o, outgoing *f)
     char name[300];
     const char *base = f->path, *problem;
     char *dot;
-    FILE *file;
-    long size;
+    bool named = false;
+    if (!load_outgoing(f)) return false;
     for (const char *c = f->path; *c; c++) if (strchr("/\\:", *c)) base = c + 1;
     snprintf(name, sizeof name, "%s", base);
     dot = strrchr(name, '.');
     f->type = dot ? type_from(dot + 1) : ZB_TYPE_PRG;
+    if (dot && f->type < 0 && (f->type = type_from_header_file(dot + 1)) >= 0) {
+        const uint8_t *inside = f->data + HEADER_NAME;
+        int length = 0;
+        if (f->size < HEADER_SIZE || memcmp(f->data, header_magic, sizeof header_magic)) { fprintf(stderr, "%s is not a real %s file: its heading is missing.\n", f->path, dot); return false; }
+        while (length < ZB_NAME_LENGTH && inside[length] && inside[length] != 0xa0) length++;
+        if (zb_is_plain_name(inside, length)) { memcpy(f->name, inside, (size_t)length); f->name[length] = 0; named = true; }
+        f->record_length = f->type == ZB_TYPE_REL ? f->data[HEADER_RECORD_LENGTH] : 0;
+        f->size -= HEADER_SIZE;
+        memmove(f->data, f->data + HEADER_SIZE, f->size);
+    }
     if (dot && f->type >= 0) *dot = 0;
-    else if (dot && same_text(dot, ".rel")) { fprintf(stderr, "%s: REL files cannot be written yet.\n", f->path); return false; }
     if (o->type >= 0) f->type = o->type;
     if (f->type < 0) { fprintf(stderr, "Cannot tell what type of file %s should become. Add --type prg, --type seq or --type usr.\n", f->path); return false; }
-    if ((problem = zb_prepare_file_name(o->new_name ? o->new_name : name, f->name)) != NULL) {
-        fprintf(stderr, "The name \"%s\" %s.\nUse --name to give the file another name on the disk.\n", o->new_name ? o->new_name : name, problem);
-        return false;
+    if (o->new_name || !named) {
+        if ((problem = zb_prepare_file_name(o->new_name ? o->new_name : name, f->name)) != NULL) {
+            fprintf(stderr, "The name \"%s\" %s.\nUse --name to give the file another name on the disk.\n", o->new_name ? o->new_name : name, problem);
+            return false;
+        }
     }
-    if (zb_system_is_folder(f->path)) { fprintf(stderr, "%s is a folder.\n", f->path); return false; }
-    file = fopen(f->path, "rb");
-    if (!file) { fprintf(stderr, "There is no file called %s\n", f->path); return false; }
-    size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
-    if (size > 4166 * 254L) { fprintf(stderr, "%s is too big for any Commodore disk.\n", f->path); fclose(file); return false; }
-    f->size = size < 0 ? 0 : (size_t)size;
-    f->data = malloc(f->size + 1);
-    if (size < 0 || !f->data || fseek(file, 0, SEEK_SET) || fread(f->data, 1, f->size, file) != f->size) { fprintf(stderr, "Cannot read %s\n", f->path); fclose(file); return false; }
-    fclose(file);
+    zb_disk_text(f->text, (const uint8_t *)f->name, (int)strlen(f->name));
     f->blocks = zb_blocks_needed(f->size);
+    if (f->type == ZB_TYPE_REL) {
+        if (o->record_length) f->record_length = o->record_length;
+        if (f->record_length < 1 || f->record_length > 254) {
+            fprintf(stderr, "%s does not tell how long the records of this REL file are. Add --record-length\nwith a number from 1 to 254. The program that uses the file determines it.\n", f->path);
+            return false;
+        }
+        for (; f->size % (size_t)f->record_length; f->size++) f->data[f->size] = 0;
+        f->blocks = zb_relative_blocks(f->size, false);
+    } else f->record_length = 0;
     return true;
 }
 
 static void label_outgoing(progress *p, const options *o, const outgoing *f, const char *doing)
 {
     memset(p, 0, sizeof *p);
-    snprintf(p->label, sizeof p->label, "%s \"%s\" %s", doing, f->name, zb_type_name(f->type));
+    snprintf(p->label, sizeof p->label, "%s \"%s\" %s", doing, f->text, zb_type_name(f->type));
     p->blocks = f->blocks; p->live = zb_system_is_screen() && !o->common.verbose;
 }
 
 static zb_result write_one(session *s, const options *o, outgoing *f, const char *doing)
 {
-    const zb_new_file file = { f->name, "DSPU"[f->type], f->data, f->size };
+    const zb_new_file file = { f->name, "DSPUL"[f->type], f->record_length, f->data, f->size };
     progress p;
     char text[120];
     zb_result result;
@@ -434,10 +501,13 @@ static zb_result compare_files(session *s, const options *o, outgoing *files, in
         if (f->good || !f->state || f->state[0] != 'w') continue;
         label_outgoing(&p, o, f, "Comparing");
         if (!entry || !entry->closed || entry->type != f->type) snprintf(problem, sizeof problem, "it is not in the directory as it should be");
+        else if (f->type == ZB_TYPE_REL && entry->record_length != f->record_length) snprintf(problem, sizeof problem, "its records are %d bytes long", entry->record_length);
         else result = zb_read_file(&s->transfer, entry, &data, &size, problem, sizeof problem, show_blocks, &p);
+        if (result == ZB_OK && !problem[0] && f->type == ZB_TYPE_REL) result = zb_check_index(&s->transfer, entry, problem, sizeof problem);
         if (result == ZB_OK) {
             /* An empty file gets one byte from some versions of the DOS. */
-            f->good = !problem[0] && ((size == f->size && !memcmp(data ? data : f->data, f->data, size)) || (!f->size && size <= 1));
+            f->good = f->type == ZB_TYPE_REL ? !problem[0] && size >= f->size && !memcmp(data ? data : f->data, f->data, f->size) && zb_only_empty_records(data + f->size, size - f->size, f->record_length)
+                    : !problem[0] && ((size == f->size && !memcmp(data ? data : f->data, f->data, size)) || (!f->size && size <= 1));
             if (!f->good) ++*wrong;
             snprintf(text, sizeof text, "%s%s", f->good ? "matches" : "DOES NOT MATCH", "");
             if (problem[0]) snprintf(text, sizeof text, "DOES NOT MATCH: %.170s", problem);
@@ -462,11 +532,11 @@ static int check_disk(session *s, const options *o, outgoing *files, int count)
     if (s->directory.damaged) { fputs("Nothing was written, because this disk is damaged.\n", stderr); return EXIT_FAILED; }
     for (int i = 0; i < count; i++) {
         const zb_directory_entry *old = zb_find_entry(&s->directory, (const uint8_t *)files[i].name, (int)strlen(files[i].name));
-        needed += files[i].blocks;
+        needed += files[i].blocks + (files[i].type == ZB_TYPE_REL && zb_has_super_index(&s->drive));
         if (!old) continue;
         freed += old->blocks;
-        if (!o->common.force) { fprintf(stderr, "\"%s\" is already on the disk.\n", files[i].name); clashes++; }
-        else if (old->locked || !old->closed) { fprintf(stderr, "\"%s\" on the disk is %s, so it cannot be replaced.\n", files[i].name, old->locked ? "locked" : "unfinished (*)"); return EXIT_FAILED; }
+        if (!o->common.force) { fprintf(stderr, "\"%s\" is already on the disk.\n", files[i].text); clashes++; }
+        else if (old->locked || !old->closed) { fprintf(stderr, "\"%s\" on the disk is %s, so it cannot be replaced.\n", files[i].text, old->locked ? "locked" : "unfinished (*)"); return EXIT_FAILED; }
     }
     if (clashes) { fputs("Nothing was written. Add --force to replace what is there.\n", stderr); return EXIT_FAILED; }
     if (title.blocks_free >= 0 && needed > title.blocks_free + freed) {
@@ -525,7 +595,7 @@ static int write_files(zb_adapter *adapter, const options *o, outgoing *files, i
         if (result == ZB_DRIVE_ERROR && atoi(s->drive.status_text) == 26) exit_code = zb_explain_write_protected("The rest was not written.");
         else exit_code = zb_explain_stop(&s->drive, result, "Is the disk still in it, with the door closed?");
         for (int i = 0; i < count; i++)
-            printf("  \"%s\": %s\n", files[i].name, files[i].good ? "on the disk, and checked" : !files[i].state ? "not written" : files[i].state[0] == 'w' ? "written, but not checked" : "not written");
+            printf("  \"%s\": %s\n", files[i].text, files[i].good ? "on the disk, and checked" : !files[i].state ? "not written" : files[i].state[0] == 'w' ? "written, but not checked" : "not written");
     }
     session_close(s);
     return exit_code;
@@ -551,7 +621,7 @@ static int write_command(zb_adapter *adapter, const options *o)
     for (int i = 0; i < count && exit_code == EXIT_PERFECT; i++) {
         if (!prepare_outgoing(o, &files[i])) exit_code = EXIT_USAGE;
         for (int k = 0; k < i && exit_code == EXIT_PERFECT; k++)
-            if (!strcmp(files[k].name, files[i].name)) { fprintf(stderr, "%s and %s would both be called \"%s\" on the disk.\n", files[k].path, files[i].path, files[i].name); exit_code = EXIT_USAGE; }
+            if (!strcmp(files[k].name, files[i].name)) { fprintf(stderr, "%s and %s would both be called \"%s\" on the disk.\n", files[k].path, files[i].path, files[i].text); exit_code = EXIT_USAGE; }
     }
     if (exit_code == EXIT_PERFECT) exit_code = write_files(adapter, o, files, count);
     for (int i = 0; i < count; i++) { free(files[i].path); free(files[i].data); }

@@ -3,6 +3,7 @@
 #include "file_writer.h"
 #include "drivecode_1541.h"
 #include "log.h"
+#include "relative.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,6 +227,13 @@ static zb_result remove_remains(zb_disk_transfer *t, const zb_new_file *file)
     return result;
 }
 
+/* REL files are made empty first and filled afterwards. */
+static zb_result write_relative_once(zb_disk_transfer *t, const sending *s, bool *made)
+{
+    zb_result result = zb_make_relative(t, s->file, made, s->on_block, s->context);
+    return result == ZB_OK ? zb_fill_relative(t, s->file, s->on_block, s->context) : result;
+}
+
 static bool is_jam(zb_result result)
 { return result == ZB_TIMEOUT || result == ZB_STALLED || result == ZB_USB_ERROR || result == ZB_DRIVE_SILENT; }
 
@@ -240,7 +248,7 @@ zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_c
     zb_cancel_postponed = true;
     for (int attempt = 0; attempt < 3; attempt++) {
         zb_result cleaned = ZB_OK;
-        result = write_once(t, &s, fast, &made);
+        result = file->record_length ? write_relative_once(t, &s, &made) : write_once(t, &s, fast, &made);
         if (result == ZB_OK && zb_cancel_requested) result = ZB_CANCELLED;
         if (result == ZB_OK) break;
         zb_log("writing \"%s\" ended: %s", file->name, zb_result_text(result));

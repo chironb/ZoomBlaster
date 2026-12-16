@@ -50,6 +50,8 @@ zb_result zb_write_disk(zb_disk_transfer *transfer);
 zb_result zb_start_sectors(zb_disk_transfer *transfer);
 zb_result zb_need_sector(zb_disk_transfer *transfer, int track, int sector);
 zb_result zb_end_sectors(zb_disk_transfer *transfer, zb_result result);
+/* Writes sectors from `data`, in the given order, without reading them back. */
+zb_result zb_write_sectors(zb_disk_transfer *transfer, const uint8_t (*places)[2], int count, void (*on_written)(void *context, int written), void *context);
 /* Writes one sector from `data`, and reads it back. Not between start and end. */
 zb_result zb_write_one_sector(zb_disk_transfer *transfer, int track, int sector);
 #endif

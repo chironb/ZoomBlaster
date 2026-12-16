@@ -10,7 +10,8 @@ const char *zb_prepare_file_name(const char *typed, char *prepared);
 
 typedef struct zb_new_file {
     const char *name;                   /* from zb_prepare_file_name */
-    char type;                          /* P, S or U */
+    char type;                          /* P, S, U, or L for REL */
+    int record_length;                  /* REL files: 1 to 254. Otherwise 0 */
     const uint8_t *data;
     size_t size;
 } zb_new_file;

@@ -460,3 +460,30 @@ zb_result zb_write_one_sector(zb_disk_transfer *r, int track, int sector)
     leave_drive(r, result);
     return result != ZB_OK ? result : *code == ZB_SECTOR_OK ? ZB_OK : ZB_DRIVE_ERROR;
 }
+
+zb_result zb_write_sectors(zb_disk_transfer *r, const uint8_t (*places)[2], int count, void (*on_written)(void *context, int written), void *context)
+{
+    bool fast = can_be_fast(r);
+    zb_result result;
+    int wrong = 0;
+    r->fast_running = r->channel_open = false; r->jams_in_a_row = 0;
+    r->gap_ms = write_gaps[0];
+    result = start_job(r, ZB_JOB_WRITE, &fast, false);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (result == ZB_OK && attempt && fast) { fast = false; result = start_job(r, ZB_JOB_WRITE, &fast, false); }
+        wrong = 0;
+        for (int i = 0; result == ZB_OK && i < count; i++) {
+            const uint8_t *code = &r->codes[zb_format_block(r->format, places[i][0], places[i][1])];
+            if (attempt && *code == ZB_SECTOR_OK) continue;
+            /* Between two sectors is a good moment to stop. */
+            if (zb_cancel_requested) { leave_drive(r, ZB_OK); return ZB_CANCELLED; }
+            result = do_sector(r, places[i][0], places[i][1], &fast);
+            if (*code != ZB_SECTOR_OK) { wrong++; zb_log("writing %d/%d: code %d", places[i][0], places[i][1], *code); }
+            else if (on_written) on_written(context, i + 1);
+        }
+        if (!wrong || result != ZB_OK) break;
+    }
+    leave_drive(r, result);
+    if (result == ZB_OK && wrong) { strcpy(r->drive->status_text, "25,WRITE ERROR"); result = ZB_DRIVE_ERROR; }
+    return result;
+}

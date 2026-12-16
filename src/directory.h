@@ -14,6 +14,7 @@ typedef struct zb_directory_entry {
     int type;
     bool closed, locked, is_geos;
     int track, sector, blocks, record_length;
+    int index_track, index_sector;       /* REL files only */
     int at_track, at_sector, at_byte;   /* where the entry itself is */
 } zb_directory_entry;
 
