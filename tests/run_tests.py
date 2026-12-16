@@ -631,7 +631,7 @@ def _(kind, drive, device, n):
 def _(kind, drive, device, n):
     r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 3300, **drive); check(r, r.code == 3 and "Stopped" in r.text and "drive-info.log" in r.text, "stop, do not hang")
 @test("drive SFD: jam while finding out which drive it is")
-def _(n): r = Drive(n, ["info"], drive="sfd1001", freeze_ms=1900); check(r, r.code == 0 and "Resetting it" in r.text and "Device 8: SFD-1001" in r.text, "recover")
+def _(n): r = Drive(n, ["info"], drive="sfd1001", freeze_ms=2100); check(r, r.code == 0 and "Resetting it" in r.text and "Device 8: SFD-1001" in r.text, "recover")
 @test("drive 1541: validate finds a lost block", rom=True)
 def _(n):
     # At standard speed, the 1541 DOS takes one block too many for a file of exactly 60 x 254 bytes.
