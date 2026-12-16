@@ -67,6 +67,10 @@ Copy a file from your PC to the disk:
 
     .\file write --device 8 mygame.prg
 
+Give a file on the disk another name. The old name comes first:
+
+    .\file rename --device 8 "OLD NAME" "NEW NAME"
+
 Delete a file from the disk. ZoomBlaster shows you what it will delete and asks first:
 
     .\file delete --device 8 "MY GAME"

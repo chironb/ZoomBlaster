@@ -29,6 +29,8 @@ static const char help[] =
 "  file read --device 8 \"*\"              Copy all files from the disk\n"
 "  file write --device 8 mygame.prg      Copy a file to the disk and check it\n"
 "  file delete --device 8 \"MY GAME\"      Delete a file from the disk. Asks first\n"
+"  file rename --device 8 \"OLD NAME\" \"NEW NAME\"\n"
+"                                        Give a file on the disk another name\n"
 "  file detect                           Show the drives that are connected\n"
 "  file reset                            Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
@@ -607,12 +609,56 @@ static int delete_files(zb_adapter *adapter, const options *o)
     return exit_code;
 }
 
+/* ---- rename ---- */
+static int rename_file(zb_adapter *adapter, const options *o)
+{
+    bool chosen[ZB_MAX_FILES] = { false };
+    char name[ZB_NAME_LENGTH + 1], old_text[ZB_NAME_LENGTH + 1];
+    zb_directory_entry old, *now_there;
+    int exit_code, without, count, length;
+    zb_result result;
+    session *s = session_open(adapter, o, &exit_code);
+    if (!s) return exit_code;
+    exit_code = EXIT_FAILED;
+    zb_prepare_file_name(o->names[1], name);                     /* checked before, in main */
+    length = (int)strlen(name);
+    if (!known_drive(s)) goto done;
+    if (zb_drive_is_write_protected(&s->drive) == 1) { zb_explain_write_protected("Nothing was renamed."); goto done; }
+    result = zb_end_sectors(&s->transfer, load_directory(s));
+    if (result != ZB_OK) { exit_code = stopped(s, result); goto done; }
+    { options only_old = *o; only_old.name_count = 1; count = choose_files(s, &only_old, chosen, &without); }
+    if (!count) { puts("Nothing was renamed."); exit_code = EXIT_BAD_SECTORS; goto done; }
+    if (count > 1) { fprintf(stderr, "%d files fit that name. Only one at a time can be renamed. Nothing was renamed.\n", count); goto done; }
+    for (int i = 0; i < s->directory.count; i++) if (chosen[i]) old = s->directory.entries[i];
+    strcpy(old_text, old.text);
+    now_there = zb_find_entry(&s->directory, (const uint8_t *)name, length);
+    if (now_there && now_there->at_sector == old.at_sector && now_there->at_track == old.at_track && now_there->at_byte == old.at_byte) { printf("It already is called \"%s\".\n", name); exit_code = EXIT_PERFECT; goto done; }
+    if (now_there) { fprintf(stderr, "\"%s\" is already on the disk. Nothing was renamed.\n", name); goto done; }
+    if (!zb_is_plain_name(old.name, old.name_length)) { fprintf(stderr, "\"%s\" has special characters in its name, so the drive cannot rename it.\n", old_text); goto done; }
+
+    zb_cancel_postponed = true;                                  /* the directory must be finished */
+    result = zb_rename_file(&s->drive, old.name, old.name_length, name);
+    zb_cancel_postponed = false;
+    if (result == ZB_DRIVE_ERROR) { fprintf(stderr, "The drive says: %s\nNothing was renamed.\n", s->drive.status_text); goto done; }
+    /* Look at the disk itself: is the same file there under its new name? */
+    if (result == ZB_OK) result = zb_end_sectors(&s->transfer, load_directory(s));
+    if (result != ZB_OK) { exit_code = stopped(s, result); goto done; }
+    now_there = zb_find_entry(&s->directory, (const uint8_t *)name, length);
+    if (!now_there || now_there->track != old.track || now_there->sector != old.sector) { fputs("The drive says it worked, but the new name is not on the disk.\n", stderr); goto done; }
+    printf("\"%s\" is now called \"%s\"\n", old_text, name);
+    exit_code = EXIT_PERFECT;
+done:
+    session_close(s);
+    return exit_code;
+}
+
 static int do_work(zb_adapter *adapter, const void *work_options)
 {
     const options *o = work_options;
     if (!strcmp(o->common.verb, "list")) return list_files(adapter, o);
     if (!strcmp(o->common.verb, "read")) return read_files(adapter, o);
     if (!strcmp(o->common.verb, "write")) return write_command(adapter, o);
+    if (!strcmp(o->common.verb, "rename")) return rename_file(adapter, o);
     return delete_files(adapter, o);
 }
 
@@ -629,10 +675,16 @@ int main(int count, char **words)
     exit_code = parse(count, words, &o);
     if (exit_code < 0) {
         verb = o.common.verb;
-        takes_names = !strcmp(verb, "read") || !strcmp(verb, "write") || !strcmp(verb, "delete");
+        takes_names = !strcmp(verb, "read") || !strcmp(verb, "write") || !strcmp(verb, "delete") || !strcmp(verb, "rename");
         if (!takes_names && strcmp(verb, "list") && strcmp(verb, "detect") && strcmp(verb, "reset")) exit_code = zb_usage_error(&o.common, "Unknown command", verb);
         else if (!takes_names && o.name_count) exit_code = zb_usage_error(&o.common, "Not understood", o.names[0]);
         else if (takes_names && !o.name_count) exit_code = zb_usage_error(&o.common, !strcmp(verb, "write") ? "Please say which file, for example mygame.prg" : "Please say which files, for example \"MY GAME\", or \"*\" for all of them", NULL);
+        else if (!strcmp(verb, "rename")) {
+            char prepared[ZB_NAME_LENGTH + 1];
+            const char *problem = o.name_count == 2 ? zb_prepare_file_name(o.names[1], prepared) : NULL;
+            if (o.name_count != 2) exit_code = zb_usage_error(&o.common, "Please give the old name and the new name, for example \"OLD NAME\" \"NEW NAME\"", NULL);
+            else if (problem) { fprintf(stderr, "The name \"%s\" %s.\n", o.names[1], problem); exit_code = EXIT_USAGE; }
+        }
         else if (o.folder && strcmp(verb, "read")) exit_code = zb_usage_error(&o.common, "--to is only for read", NULL);
         else if (o.folder && (strlen(o.folder) > 1000 || !zb_system_is_folder(o.folder))) { fprintf(stderr, "There is no folder called %s\n", o.folder); exit_code = EXIT_USAGE; }
         else if (!strcmp(verb, "delete") && !o.common.force && !zb_system_can_ask())

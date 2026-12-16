@@ -51,6 +51,20 @@ zb_result zb_delete_file(zb_drive *drive, const uint8_t *name, int length, int *
     return ZB_OK;
 }
 
+zb_result zb_rename_file(zb_drive *drive, const uint8_t *old_name, int old_length, const char *name)
+{
+    char command[8 + 2 * ZB_NAME_LENGTH];
+    int status, length = snprintf(command, sizeof command, "R%d:%s=%d:", drive->unit, name, drive->unit);
+    zb_result result;
+    memcpy(command + length, old_name, (size_t)old_length);
+    result = zb_drive_command(drive, command, length + old_length);
+    if (result != ZB_OK) return result;
+    status = zb_drive_status(drive, ZB_PATIENCE_DISK_MS);
+    if (status < 0) return (zb_result)status;
+    zb_log("rename: %s", drive->status_text);
+    return status >= 20 ? ZB_DRIVE_ERROR : ZB_OK;
+}
+
 /* ---- sending the file's contents ---- */
 typedef struct sending { zb_drive *drive; int channel; const zb_new_file *file; zb_block_counter on_block; void *context; } sending;
 

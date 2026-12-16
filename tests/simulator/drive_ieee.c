@@ -274,6 +274,14 @@ static void run_command(drive_ieee *d)
         format_disk(d, text[1] == '1', strchr(text, ':') + 1);
     } else if (d->command_length == 8 && !memcmp(text, "M-W\x0c\0\x02", 6)) {
         d->device_number = d->command[6] & 31;
+    } else if (text[0] == 'R' && strchr(text, '=') && strchr(strchr(text, '='), ':')) {
+        uint8_t *new_name = d->command + 3, *equals = (uint8_t *)strchr(text, '='), *old_name = (uint8_t *)strchr((char *)equals, ':') + 1, *entry;
+        size_t new_length = (size_t)(equals - new_name), old_length = d->command_length - (size_t)(old_name - d->command);
+        d->busy_until_us = d->now_us + 800000;
+        if (d->write_protected) set_status(d, 26, "WRITE PROTECT ON", 39, 1);
+        else if (find_entry(d, text[1] == '1', new_name, new_length)) set_status(d, 63, "FILE EXISTS", 0, 0);
+        else if (!(entry = find_entry(d, text[1] == '1', old_name, old_length))) set_status(d, 62, "FILE NOT FOUND", 0, 0);
+        else { memset(entry + 5, 0xa0, 16); memcpy(entry + 5, new_name, new_length); set_status(d, 0, " OK", 0, 0); }
     } else if (text[0] == 'V') {
         for (int s = 1, drive = text[1] == '1'; s < 29; s++) {
             uint8_t *directory = sector_at(d, drive, 39, s);

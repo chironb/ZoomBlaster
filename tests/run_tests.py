@@ -435,6 +435,15 @@ def _(kind, drive, device, n):
     r = File(n, ["delete", *device, "*g*"], answer="no\n", disk=source, save=disk, **drive); check(r, r.code == 4 and "Nothing was deleted" in r.text, "obey"); intact(n, kind, drive, device, disk)
     r = File(n, ["delete", *device, "big*", "N?TES"], answer="yes\n", disk=source, save=disk, **drive); check(r, r.code == 0 and "2 files deleted" in r.text, "delete"); intact(n, kind, drive, device, disk, ("tiny.prg", "empty.usr", "a_b.prg"))
     r = File(n, ["delete", *device, "nothing"], answer="yes\n", disk=source, **drive); check(r, r.code == 1 and "No file on the disk is called nothing" in r.text, "explain")
+@both("rename")
+def _(kind, drive, device, n):
+    disk = after(n, kind); source = prepared(kind, True)
+    r = File(n, ["rename", *device, "tiny", "Sixteen letters!"], disk=source, save=disk, **drive); check(r, r.code == 0 and '"TINY" is now called "SIXTEEN LETTERS!"' in r.text, "rename")
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, "5 files" in r.text and '"SIXTEEN LETTERS!"' in r.text and '"TINY"' not in r.text, "on the disk")
+    r = File(n, ["rename", *device, "sixteen*", "tiny"], disk=disk, save=disk, **drive); check(r, r.code == 0, "and back"); intact(n, kind, drive, device, disk)
+    for words, text, code in ((["tiny", "notes"], "already on the disk", 3), (["*", "x"], "5 files fit", 3), (["nothing", "x"], "No file on the disk is called nothing", 1), (["tiny", "TINY"], "already is called", 0)):
+        r = File(n, ["rename", *device, *words], disk=source, save=disk, **drive); check(r, r.code == code and text in r.text, text); intact(n, kind, drive, device, disk)
+    r = File(n, ["rename", *device, "tiny", "x"], disk=source, protected=1, **drive); check(r, r.code == 3 and "Nothing was renamed" in r.text or "26" in r.text, "write protected")
 @both("write protected")
 def _(kind, drive, device, n):
     r = File(n, ["write", *device, "tiny.prg"], disk=prepared(kind, False), protected=1, **drive); check(r, r.code == 3 and "write protected" in r.text, "explain")
@@ -484,7 +493,7 @@ def _(n):
 @test("file: command line")
 def _(n):
     open(os.path.join(PC, "this name is much too long.prg"), "w"); open(os.path.join(PC, "readme.txt"), "w")
-    for words, text in ((["write"], "which file"), (["read"], "which files"), (["burn"], "Unknown command"), (["list", "x"], "Not understood"), (["write", "missing.prg"], "no file called"), (["write", "q*.prg"], "no file called"),
+    for words, text in ((["write"], "which file"), (["read"], "which files"), (["rename", "x"], "old name and the new name"), (["rename", "x", "a:b"], "cannot be used"), (["burn"], "Unknown command"), (["list", "x"], "Not understood"), (["write", "missing.prg"], "no file called"), (["write", "q*.prg"], "no file called"),
             (["write", "this name is much too long.prg"], "too long"), (["write", "readme.txt"], "Cannot tell what type"), (["write", "tiny.prg", "notes.seq", "--name", "x"], "one file at a time"),
             (["write", "tiny.prg", "./tiny.prg"], "would both be called"), (["read", "*", "--to", "nowhere"], "no folder"), (["write", "tiny.prg", "--name", "a,b"], "cannot be used")):
         r = File(n, words, disk=prepared("sfd", False), **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")

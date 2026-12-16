@@ -21,6 +21,8 @@ zb_result zb_write_file(zb_disk_transfer *transfer, const zb_new_file *file, zb_
 
 /* Deletes all files with exactly this name. *count: how many there were. */
 zb_result zb_delete_file(zb_drive *drive, const uint8_t *name, int length, int *count);
+/* Gives a file another name. `name` comes from zb_prepare_file_name. */
+zb_result zb_rename_file(zb_drive *drive, const uint8_t *old_name, int old_length, const char *name);
 /* Can the DOS be told to delete just this name? */
 bool zb_is_plain_name(const uint8_t *name, int length);
 int zb_blocks_needed(size_t size);
