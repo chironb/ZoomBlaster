@@ -274,7 +274,7 @@ def _(n): r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, cancel_ms=150
 @test("nothing connected")
 def _(n): r = Run(n, ["detect"], drive="none"); check(r, r.code == 3 and "No drives found" in r.text and "switch the drive on first" in r.text, "explain")
 @test("nothing connected, read")
-def _(n): r = Run(n, ["read"], "a.d64", drive="none"); check(r, r.code == 3 and "No drive answers" in r.text, "explain")
+def _(n): r = Run(n, ["read"], "a.d64", drive="none"); check(r, r.code == 3 and "No drives found" in r.text, "explain")
 @test("existing file is safe")
 def _(n):
     path = os.path.join(folder, "precious.d82"); open(path, "w").write("precious")
@@ -284,7 +284,7 @@ def _(n):
 def _(n):
     for words in (["read"], ["read", "x.txt"], ["read", "--device", "x", "a.d64"], ["read", "--device"], ["frobnicate"], ["read", "a.d64", "b.d64"], ["read", "--frob", "a.d64"], ["read", "--drive", "8", "a.d64"], ["detect", "a"], []):
         r = Run(n, words, drive="none"); check(r, r.code == 2, f"refuse {words}")
-    r = Run(n, ["--help"]); check(r, r.code == 0 and "image read --device 8 mydisk.d64" in r.text, "help")
+    r = Run(n, ["--help"]); check(r, r.code == 0 and "image read mydisk.d64" in r.text, "help")
 
 # ---- formatting ----
 def saved(n): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + "_saved.raw")
