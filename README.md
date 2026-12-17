@@ -34,6 +34,7 @@ It has three programs:
 | **New** | When something goes wrong | Keeps what it has in a `.partial` file, and saves a log by itself | |
 | **New** | Files that do not fit, or exist already | Noticed before anything is written | Noticed by the drive, while writing |
 | **New** | Testing the connection | `bus-test` finds out which bytes get lost, and when | |
+| **New** | A 1581 disk with a damaged spot | Only the damaged sectors are lost | All 20 sectors on that side of the track are refused, as by the drive's own DOS |
 | **New** | In the emulator VICE | One file to copy, for VICE only. The ZoomFloppy's light goes out when VICE is done | Has to be installed |
 | **Fixed** | An 8050 is called an 8250 ([#131](https://github.com/OpenCBM/OpenCBM/issues/131)) | The drive is asked how many sides it uses | |
 | **Fixed** | A 1541 with an unusual ROM is not recognized ([#42](https://github.com/OpenCBM/OpenCBM/issues/42)) | Goes by the text in the ROM if it does not know the version | |
@@ -49,7 +50,7 @@ It has three programs:
 
 The numbers are entries in OpenCBM's own list of problems. They were still open in December 2026.
 
-OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for writing files to a 1571 and for files in a 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
+OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for writing files to a 1571 or 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
 
 ## All commands
 
@@ -269,7 +270,7 @@ The end of the file name tells ZoomBlaster what kind of disk it is.
 | `.d82` | SFD-1001, 8250 |
 | `.d67` | 2040, 3040 |
 
-The 1541 uses fast reading and writing, in both programs. The 1571 uses it for whole disks and for reading files. A real 1571 reads both sides of a disk in 2:47, and writes and checks them in 5:47. At standard speed that takes 16 and 33 minutes. The other drives use standard speed for now, which is slower. A full 1581 disk takes about 35 minutes.
+The 1541 uses fast reading and writing, in both programs. The 1571 uses it for whole disks and for reading files. A real 1571 reads both sides of a disk in 2:47, and writes and checks them in 5:47. At standard speed that takes 16 and 33 minutes. The 1581 uses it for whole disks and for reading files. A real 1581 reads a full disk in 5:23, and writes and checks one in 12:34. At standard speed, reading alone takes 35 minutes. The other drives use standard speed for now, which is slower.
 
 ## Using an SFD-1001 or another IEEE-488 drive
 

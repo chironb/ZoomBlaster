@@ -12,17 +12,19 @@ enum { DATA_CHANNEL = 2, CODE_ID_MISMATCH = 11, CODE_NO_SYNC = 3, CODE_MISMATCH 
 
 static void notice(zb_disk_transfer *r, const char *text) { zb_log("%s", text); if (r->on_notice) r->on_notice(r, text); }
 
-/* ---- fast transfer: a small program running inside the 1541 or 1571 ----
- * The programs are OpenCBM's: "turboread" and "turbowrite" by Joe Forster/STA
+/* ---- fast transfer: a small program running inside the drive ----
+ * The programs for the 1541 and 1571 are OpenCBM's: "turboread" and "turbowrite" by Joe Forster/STA
  * read and write sectors, "s1" by Michael Klein moves the bytes. */
-typedef struct fast_program { const uint8_t *code; int length; } fast_program;
+typedef struct fast_program { const uint8_t *code; int length; const uint8_t *serial; int serial_length; const char *start; } fast_program;
+#define PROGRAM(name, serial, start) { drivecode_##name, sizeof drivecode_##name, drivecode_##serial, sizeof drivecode_##serial, start }
 
 static fast_program fast_program_for(const zb_disk_transfer *r)
 {
-    static const fast_program programs[2][2] = {
-        { { drivecode_turboread1541, sizeof drivecode_turboread1541 }, { drivecode_turbowrite1541, sizeof drivecode_turbowrite1541 } },
-        { { drivecode_turboread1571, sizeof drivecode_turboread1571 }, { drivecode_turbowrite1571, sizeof drivecode_turbowrite1571 } } };
-    return programs[r->drive->family == ZB_FAMILY_157X][r->job == ZB_JOB_WRITE];
+    static const fast_program programs[3][2] = {
+        { PROGRAM(turboread1541, s1, "U4:"), PROGRAM(turbowrite1541, s1, "U4:") },
+        { PROGRAM(turboread1571, s1, "U4:"), PROGRAM(turbowrite1571, s1, "U4:") },
+        { PROGRAM(fast1581, s1_1581, "U4:"), PROGRAM(fast1581, s1_1581, "U3:") } };
+    return programs[r->drive->family == ZB_FAMILY_1581 ? 2 : r->drive->family == ZB_FAMILY_157X][r->job == ZB_JOB_WRITE];
 }
 
 static zb_result fast_start(zb_disk_transfer *r)
@@ -33,8 +35,8 @@ static zb_result fast_start(zb_disk_transfer *r)
     int answer;
     zb_log("starting the fast %s in the drive", r->job == ZB_JOB_WRITE ? "writer" : "reader");
     result = zb_drive_write_memory(r->drive, 0x0500, program.code, program.length);
-    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, 0x0700, drivecode_s1, sizeof drivecode_s1);
-    if (result == ZB_OK) result = zb_drive_command(r->drive, "U4:", -1);
+    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, 0x0700, program.serial, program.serial_length);
+    if (result == ZB_OK) result = zb_drive_command(r->drive, program.start, -1);
     if (result != ZB_OK) return result;
     r->fast_running = true;
     answer = zb_bus_wait(adapter, ZB_WIRE_DATA, true, ZB_PATIENCE_SHORT_MS);
@@ -251,6 +253,8 @@ enum { FAST_1571_READ_GAP_MS = 110, FAST_1571_WRITE_GAP_MS = 120, FAST_1541_GAP_
 
 static int interleave_for(const zb_disk_transfer *r, bool fast, int sectors)
 {
+    /* The 1581 has the whole side in its memory. */
+    if (fast && r->drive->family == ZB_FAMILY_1581) return 1;
     if (fast) return r->fast_gap_ms == NEXT_TURN ? 3 : (r->fast_gap_ms * sectors + TURN_MS - 1) / TURN_MS;
     if (!r->drive->adapter->is_ieee488) return r->job == ZB_JOB_WRITE ? 14 : 10;
     return (r->gap_ms * sectors + TURN_MS - 1) / TURN_MS;
@@ -274,7 +278,7 @@ static void tune_gap(zb_disk_transfer *r, int track, int sectors, int steps, uin
 static void tune_fast_gap(zb_disk_transfer *r, int track, int sectors, int steps, uint64_t elapsed_ms)
 {
     int average, expected = interleave_for(r, true, sectors) * TURN_MS / sectors;
-    if (steps < 8 || r->fast_gap_ms == NEXT_TURN) return;
+    if (steps < 8 || r->fast_gap_ms == NEXT_TURN || r->drive->family == ZB_FAMILY_1581) return;
     average = (int)(elapsed_ms / (uint64_t)steps);
     if (average <= expected + GAP_TOO_SHORT_MS) return;
     r->fast_gap_ms = r->fast_gap_ms + FAST_LONGER_MS < LONGEST_GAP_MS ? r->fast_gap_ms + FAST_LONGER_MS : NEXT_TURN;
@@ -380,6 +384,7 @@ static bool can_be_fast(zb_disk_transfer *r)
         if (first_look) notice(r, "Fast transfer does not fit this drive's ROM. Using standard speed, which takes much longer.");
         return false;
     }
+    if (r->drive->family == ZB_FAMILY_1581) return true;
     return r->drive->family == ZB_FAMILY_1541 && !strcmp(r->format->extension, "d64");
 }
 

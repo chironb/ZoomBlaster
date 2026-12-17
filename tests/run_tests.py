@@ -8,12 +8,13 @@ The `file` and `drive` programs are expected in the same folder as `image`.
 The 1541 tests need the drive's original 16 KB DOS ROM, which is not included
 because it is Commodore's. Give its name with --rom or in ZB_SIM_ROM. Without
 it those tests are skipped and only the IEEE-488 drive tests run. The same goes
-for the 1571's 32 KB ROM, with --rom1571 or ZB_SIM_ROM1571.
+for the 32 KB ROMs of a 1571 and 1581, with --rom1571 and --rom1581 or
+ZB_SIM_ROM1571 and ZB_SIM_ROM1581.
 SPDX-License-Identifier: GPL-2.0-or-later"""
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--rom1571", default=os.environ.get("ZB_SIM_ROM1571")); parser.add_argument("--only", default="")
+parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--rom1571", default=os.environ.get("ZB_SIM_ROM1571")); parser.add_argument("--rom1581", default=os.environ.get("ZB_SIM_ROM1581")); parser.add_argument("--only", default="")
 options = parser.parse_args()
 program = os.path.abspath(options.program)
 file_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("image", "file"))
@@ -105,6 +106,47 @@ def _(n): r = Run(n, ["read"], "a.d71", **sim71(disk=D71, freeze_ms=60000)); per
 def _(n):
     disk = saved(n); formatted(Run(n, ["format", "--name", "both sides", "--force"], **sim71(blank=1, save=disk)), "BOTH SIDES", 1328)
     r = Run(n, ["list"], tool=file_program, **sim71(disk=disk)); check(r, "1328 blocks free" in r.text, "see both sides right after it was switched on")
+
+# ---- 1581, real DOS ROM ----
+def make_d81(name):
+    """Random data, but with a map of free blocks and an empty directory like the DOS makes them."""
+    data = bytearray(generator.randbytes(819200)); start = 39 * 40 * 256
+    data[start:start + 40 * 256] = bytes(40 * 256)
+    data[start:start + 29] = b"\x28\x03D\0" + b"A 1581 DISK".ljust(16, b"\xa0") + b"\xa0\xa0AB\xa03D\xa0\xa0"
+    for half in (0, 1):
+        at = start + 256 * (half + 1); data[at:at + 7] = (b"\x28\x02" if not half else b"\0\xff") + b"D\xbbAB\xc0"
+        for t in range(40): data[at + 16 + 6 * t:at + 22 + 6 * t] = bytes(6) if not half and t == 39 else b"\x28" + b"\xff" * 5
+    data[start + 256 * 3:start + 256 * 3 + 2] = b"\0\xff"
+    path = os.path.join(folder, name); open(path, "wb").write(data); return path, bytes(data)
+D81, d81 = make_d81("source.d81")
+T81, t81 = make_d81("target.d81")
+def sim81(**more): return dict(drive="1581", rom=options.rom1581, **more)
+
+@test("1581 detect", rom="1581")
+def _(n): r = Run(n, ["detect"], **sim81(disk=D81)); check(r, r.code == 0 and "Device  8: 1581" in r.text and "uses both sides" in r.text, "find it")
+@test("1581 fast read", rom="1581")
+def _(n): r = Run(n, ["read"], "a.d81", **sim81(disk=D81)); perfect(r, d81); is_fast(r, 400); check(r, float(r.text.split("light was on for ")[1].split()[0]) > 200, "the drive's light is on meanwhile")
+@test("1581 standard read", rom="1581")
+def _(n): perfect(Run(n, ["read", "--speed", "standard"], "a.d81", **sim81(disk=D81)), d81)
+@test("1581 fast write", rom="1581")
+def _(n):
+    disk = os.path.join(folder, "written.d81"); r = Run(n, ["write", "--force", T81], **sim81(disk=D81, save=disk)); wrote(r, 3200); is_fast(r, 900); check(r, open(disk, "rb").read() == t81, "the right thing on the disk")
+@test("1581 one damaged sector does not take its neighbours along", rom="1581")
+def _(n):
+    r = Run(n, ["read"], "a.d81", **sim81(disk=D81, errors="5:3:5,60:38:2")); bad = [162, 163, 2398, 2399]
+    check(r, r.code == 1 and r.image() == zeroed(d81, *bad) + error_map(3200, **{f"b{b}": 5 if b < 200 else 2 for b in bad}), "only the two halves of each")
+@test("1581 jam", rom="1581")
+def _(n): r = Run(n, ["read"], "a.d81", **sim81(disk=D81, freeze_ms=60000)); perfect(r, d81); check(r, "got stuck 1 time" in r.text, "carry on")
+@test("1581 format a disk that was never formatted, right after switching on", rom="1581")
+def _(n):
+    disk = os.path.join(folder, "formatted.d81"); formatted(Run(n, ["format", "--name", "fresh", "--force"], **sim81(blank=1, save=disk)), "FRESH", 3160)
+    r = Run(n, ["list"], tool=file_program, **sim81(disk=disk)); check(r, '"FRESH"' in r.text and "3160 blocks free" in r.text, "and it is there")
+@test("1581 files", rom="1581")
+def _(n):
+    cards = os.path.join(folder, "cards81.rel"); open(cards, "wb").write(b"".join(f"CARD {i:03d}".encode().ljust(99) + b"\r" for i in range(1, 301)))
+    disk, back = os.path.join(folder, "files.d81"), os.path.join(folder, "back81"); os.mkdir(back)
+    r = Run(n, ["write", "--record-length", "100", cards], tool=file_program, **sim81(disk=D81, save=disk)); check(r, r.code == 0 and "matches" in r.text, "write")
+    r = Run(n, ["read", "--to", back, "*"], tool=file_program, **sim81(disk=disk)); check(r, r.code == 0 and open(os.path.join(back, "CARDS81.R00"), "rb").read()[26:].startswith(open(cards, "rb").read()), "read")
 
 # ---- 1541, real DOS ROM ----
 @test("1541 detect", rom=True)
@@ -746,6 +788,7 @@ def _(n):
 def run_one(entry):
     name, rom, function = entry
     if rom == "1571" and not options.rom1571: return name, "skipped (no 1571 ROM)"
+    if rom == "1581" and not options.rom1581: return name, "skipped (no 1581 ROM)"
     if rom is True and not options.rom: return name, "skipped (no 1541 ROM)"
     try: function(name); return name, None
     except (AssertionError, OSError, subprocess.TimeoutExpired) as problem: return name, f"FAILED: {problem}"

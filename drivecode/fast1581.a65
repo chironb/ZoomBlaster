@@ -1,0 +1,165 @@
+; ZoomBlaster: reads and writes sectors inside a 1581.
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; The computer sends a track and a sector. Reading: the answer is a status and
+; 256 bytes. Writing: 256 bytes follow, and the answer is a status. Track 0 ends
+; it. "s1-1581" moves the bytes.
+;
+; The 1581 keeps one side of a track in its memory, 20 of these sectors, so most
+; of them need no disk at all. But its DOS refuses all 20 if one is damaged.
+; Then this program reads the wanted one straight from the disk.
+;
+; Start at $0503 (U4) for reading and at $0500 (U3) for writing. Only documented
+; places of the ROM are used: the jump table at $FF00.
+
+	*=$0500
+
+	track      = $0b	; what the DOS wants for buffer 0
+	sector     = $0c
+	buffer     = $0300
+	lights     = $79	; bit 6: the activity light. The DOS looks here often
+	sides      = $01ce	; physical reading: which side
+
+	get_ts     = $0700
+	get_block  = $0706
+	send_byte  = $0709
+	send_block = $070c
+	init       = $070f
+	finish     = $0712
+	page       = $072c	; the page that send_block sends
+
+	do_job     = $ff54	; A: what, X: buffer. Waits. Answer in A
+
+	read_job     = $80
+	write_job    = $90
+	save_job     = $a2	; writes the track in memory to the disk
+	physical_job = $a4	; reads 512 bytes to $0300, without the memory
+
+	jmp write
+	jsr light_on
+	jsr init
+
+read	sei
+	jsr get_ts
+	txa
+	beq stop
+	stx wanted_track
+	sty wanted_sector
+	cli
+	lda #$03
+	sta page
+	cpx bad_track		; this side had a damaged sector before?
+	bne normal
+	jsr side_of
+	cmp bad_side
+	beq direct
+normal	jsr set_place
+	lda #read_job
+	jsr job
+	cmp #$02
+	bcc answer
+	jsr set_place		; once more
+	lda #read_job
+	jsr job
+	cmp #$02
+	bcc answer
+	lda wanted_track
+	sta bad_track
+	jsr side_of
+	sta bad_side
+direct	jsr read_physical
+	cmp #$02
+	bcc answer
+	jsr read_physical
+answer	sei
+	jsr send_byte
+	ldy #$00
+	jsr send_block
+	jmp read
+
+stop	cli
+	lda lights
+	and #$bf
+	sta lights
+	lda #save_job		; nothing to do if nothing was written
+	jsr job
+	sei
+	jsr finish
+	cli
+	rts
+
+write	jsr light_on
+	jsr init
+next	sei
+	jsr get_ts
+	txa
+	beq stop
+	stx wanted_track
+	sty wanted_sector
+	ldy #$00
+	jsr get_block
+	cli
+	jsr set_place
+	lda #write_job
+	jsr job
+	cmp #$02
+	bcs reply
+	ldx wanted_sector	; the last one of this side?
+	cpx #19
+	beq save
+	cpx #39
+	bne reply
+save	lda #save_job
+	jsr job
+reply	sei
+	jsr send_byte
+	jmp next
+
+light_on
+	lda lights
+	ora #$40
+	sta lights
+	rts
+
+; the sectors 0 to 19 are on side 0
+side_of	lda wanted_sector
+	cmp #20
+	lda #$00
+	rol
+	rts
+
+set_place
+	lda wanted_track
+	sta track
+	lda wanted_sector
+	sta sector
+	rts
+
+job	ldx #$00
+	jmp do_job
+
+; Two of these sectors are one physical sector, numbered 1 to 10 on each side.
+read_physical
+	ldx wanted_track
+	dex
+	stx track
+	jsr side_of
+	sta sides
+	lda wanted_sector
+	cmp #20
+	bcc first
+	sbc #20
+first	lsr
+	tax
+	inx
+	stx sector
+	lda #$03
+	adc #$00		; the second half is at $0400
+	sta page
+	lda #physical_job
+	jmp job
+
+wanted_track	.byte 0
+wanted_sector	.byte 0
+bad_track	.byte 0
+bad_side	.byte 0

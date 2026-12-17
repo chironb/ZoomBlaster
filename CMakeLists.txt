@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(ZoomBlaster VERSION 0.9.1 LANGUAGES C)
+project(ZoomBlaster VERSION 0.10.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
@@ -64,14 +64,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     foreach(program image file drive)
         add_executable(${program}-simulated ${ZOOMBLASTER_SOURCES} ${${program}_SOURCE}
-            tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive_ieee.c)
+            tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive1581.c tests/simulator/drive_ieee.c)
         target_include_directories(${program}-simulated PRIVATE src tests/firmware/stubs)
         target_link_libraries(${program}-simulated PRIVATE firmware)
     endforeach()
 
     # What VICE would do with opencbm.dll, in one program
     add_executable(vice-simulated tests/vice_calls.c src/vice_opencbm.c ${ZOOMBLASTER_SOURCES}
-        tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive_ieee.c)
+        tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive1581.c tests/simulator/drive_ieee.c)
     target_include_directories(vice-simulated PRIVATE src tests/firmware/stubs)
     target_link_libraries(vice-simulated PRIVATE firmware)
 

@@ -234,8 +234,8 @@ zb_result zb_drive_write_memory(zb_drive *drive, unsigned where, const uint8_t *
 
 bool zb_drive_is_present(zb_drive *drive, zb_result *result)
 {
-    bool present;
-    *result = address(drive, BUS_LISTEN, BUS_CHANNEL | 15, ZB_PATIENCE_SHORT_MS);
+    bool present, may_be_1581 = drive->family == ZB_FAMILY_UNKNOWN || drive->family == ZB_FAMILY_1581;
+    *result = address(drive, BUS_LISTEN, BUS_CHANNEL | 15, may_be_1581 ? ZB_PATIENCE_START_MS : ZB_PATIENCE_SHORT_MS);
     if (*result == ZB_DRIVE_SILENT) { *result = ZB_OK; return false; }
     if (*result != ZB_OK) return false;
     present = true;

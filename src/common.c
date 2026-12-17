@@ -198,7 +198,7 @@ unsigned long zb_show_waiting(zb_adapter *adapter, const char *label)
 
 int zb_explain_write_protected(const char *what_did_not_happen)
 {
-    fprintf(stderr, "The disk is write protected. %s\nUncover the notch on its edge to write to it.\n", what_did_not_happen);
+    fprintf(stderr, "The disk is write protected. %s\nTo write to it, uncover the notch on its edge, or on a 3.5 inch disk, close the little window.\n", what_did_not_happen);
     return EXIT_FAILED;
 }
 

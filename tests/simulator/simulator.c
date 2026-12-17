@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "simulator.h"
 #include "drive1541.h"
+#include "drive1581.h"
 #include "drive_ieee.h"
 #include "sim_avr.h"
 #include "transport.h"
@@ -49,8 +50,9 @@ static ucontext_t host_context, firmware_context;
 static bool running_firmware;
 
 static drive1541 simulated_1541;               
+static drive1581 simulated_1581;
 static drive_ieee ieee_drive;
-static enum { DRIVE_NONE, DRIVE_1541, DRIVE_IEEE } drive_kind;
+static enum { DRIVE_NONE, DRIVE_1541, DRIVE_1581, DRIVE_IEEE } drive_kind;
 static uint64_t freeze_at, dead_at, cancel_at, unplug_at;
 static bool frozen, dead;
 static uint64_t resets_when_frozen;
@@ -92,6 +94,12 @@ static void run_drive(void)
         if (frozen && simulated_1541.resets != resets_when_frozen) frozen = false;
         if (frozen || dead) simulated_1541.cpu.cycles = now_us;     /* processor stopped */
         else drive1541_run_until(&simulated_1541, now_us);
+    } else if (drive_kind == DRIVE_1581) {
+        if (freeze_at && now_us >= freeze_at) { frozen = true; freeze_at = 0; resets_when_frozen = simulated_1581.resets; }
+        drive1581_set_host_wires(&simulated_1581, adapter_iec_wires());
+        if (frozen && simulated_1581.resets != resets_when_frozen) frozen = false;
+        if (frozen || dead) simulated_1581.time = 2 * now_us;
+        else drive1581_run_until(&simulated_1581, now_us);
     } else if (drive_kind == DRIVE_IEEE) {
         if (freeze_at && now_us >= freeze_at) { ieee_drive.frozen = true; freeze_at = 0; }
         if (dead) { ieee_drive.frozen = true; ieee_drive.lines = IEEE_LINE_NDAC | IEEE_LINE_NRFD; }
@@ -196,7 +204,7 @@ uint8_t sim_pins(int port)
         if (!(low & IEEE_LINE_IFC)) pins |= 0x80;
         return pins | 0x20;
     } else {
-        uint8_t low = adapter_iec_wires() | (drive_kind == DRIVE_1541 ? drive1541_wires(&simulated_1541) : 0);
+        uint8_t low = adapter_iec_wires() | (drive_kind == DRIVE_1541 ? drive1541_wires(&simulated_1541) : drive_kind == DRIVE_1581 ? drive1581_wires(&simulated_1581) : 0);
         if (port == SIM_PORT_B) return port_value[SIM_PORT_B];
         if (port == SIM_PORT_C) {                 /* nothing on the IEEE-488 connector: only the pull-ups */
             pins = port_value[SIM_PORT_C] & 0x80;
@@ -374,14 +382,18 @@ static uint64_t sim_now_ms(zb_transport *t) { (void)t; return clock_ticks / TICK
 static void sim_close(zb_transport *t)
 {
     const char *save = getenv("ZB_SIM_SAVE");
+    /* A 1581 keeps the last track in its memory and writes it a moment later. */
+    if (save && drive_kind == DRIVE_1581 && !adapter_gone) sim_sleep_ms(t, 3000);
     if (save && drive_kind == DRIVE_1541 && !drive1541_save_raw(&simulated_1541, save)) fail("cannot save the disk");
+    if (save && drive_kind == DRIVE_1581 && !drive1581_save(&simulated_1581, save)) fail("cannot save the disk");
     if (save && drive_kind == DRIVE_IEEE) {
         FILE *file = fopen(save, "wb");
         size_t size = ieee_drive.sides == 2 ? 1066496 : 533248;
         if (!file || fwrite(ieee_drive.image[0], 1, size, file) != size || fclose(file)) fail("cannot save the disk");
     }
     if (getenv("ZB_SIM_STATS"))
-        fprintf(stderr, "simulator: %.1f s of simulated time, %u drive resets\n", (double)clock_ticks / TICKS_PER_US / 1e6, (unsigned)simulated_1541.resets);
+        fprintf(stderr, "simulator: %.1f s of simulated time, %u drive resets\n", (double)clock_ticks / TICKS_PER_US / 1e6, (unsigned)(simulated_1541.resets + simulated_1581.resets));
+    if (getenv("ZB_SIM_STATS") && drive_kind == DRIVE_1581) fprintf(stderr, "simulator: the drive's light was on for %.1f s, and is %s\n", (double)simulated_1581.light_time / 2e6, simulated_1581.port_a & 0x40 ? "on" : "off");
     free(t);
 }
 
@@ -412,6 +424,7 @@ static void scene(void)
     cancel_at = setting_ms("ZB_SIM_CANCEL_MS"); unplug_at = setting_ms("ZB_SIM_UNPLUG_MS");
     if (!strcmp(kind, "1541")) drive_kind = DRIVE_1541;
     else if (!strcmp(kind, "1571")) { drive_kind = DRIVE_1541; sides = 2; size *= 2; }
+    else if (!strcmp(kind, "1581")) { drive_kind = DRIVE_1581; size = D81_SIZE; }
     else if (!strcmp(kind, "none")) drive_kind = DRIVE_NONE;
     else {
         drive_kind = DRIVE_IEEE;
@@ -435,7 +448,7 @@ static void scene(void)
         int block = sector;
         for (int t = 1; t < track; t++)
             block += drive_kind == DRIVE_1541 ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
-                   : ((t - 1) % 77 < 39 ? 29 : (t - 1) % 77 < 53 ? 27 : (t - 1) % 77 < 64 ? 25 : 23);
+                   : drive_kind == DRIVE_1581 ? 40 : ((t - 1) % 77 < 39 ? 29 : (t - 1) % 77 < 53 ? 27 : (t - 1) % 77 < 64 ? 25 : 23);
         errors[block] = (uint8_t)code;
         p += used; if (*p == ',') p++;
     }
@@ -446,6 +459,12 @@ static void scene(void)
         else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors, sides);
         else if (getenv("ZB_SIM_BLANK")) drive1541_insert_blank(&simulated_1541);
         simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
+    } else if (drive_kind == DRIVE_1581) {
+        if (!drive1581_load_rom(&simulated_1581, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 32 KB 1581 DOS ROM file");
+        if (disk) drive1581_insert_disk(&simulated_1581, load(disk, size), errors);
+        simulated_1581.disk_inside = disk || getenv("ZB_SIM_BLANK");
+        simulated_1581.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
+        drive1581_power_on(&simulated_1581, device);
     } else if (drive_kind == DRIVE_IEEE) {
         if (disk) ieee_drive.image[0] = load(disk, size);
         if (second) ieee_drive.image[1] = load(second, size);
@@ -469,7 +488,7 @@ zb_transport *zb_transport_open(int adapter_number, zb_result *result)
     firmware_context.uc_stack.ss_size = sizeof firmware_stack;
     makecontext(&firmware_context, firmware_entry, 0);
     /* The drive was switched on two seconds ago. */
-    sim_sleep_ms(t, 2000);
+    sim_sleep_ms(t, atoi(setting("ZB_SIM_ON_MS", "2000")));
     if (atoi(setting("ZB_SIM_START_JAMMED", "0"))) {
         /* As if a program had been killed while reading: the adapter is still
          * waiting for a sector that nobody will ever collect. */

@@ -34,6 +34,9 @@ typedef struct zb_drive {
  * simulator, with its real DOS) to say nothing for up to 21 seconds while it
  * tries again and again to find one missing sector on track 35. */
 enum { ZB_PATIENCE_SHORT_MS = 5000, ZB_PATIENCE_DISK_MS = 30000 };
+/* A 1581 that was just switched on looks for a program on its disk first. With
+ * an unformatted disk, a real one said nothing for more than seven seconds. */
+enum { ZB_PATIENCE_START_MS = 15000 };
 
 void zb_drive_init(zb_drive *drive, zb_adapter *adapter, int device, int unit);
 bool zb_drive_is_present(zb_drive *drive, zb_result *result);
