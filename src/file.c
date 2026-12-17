@@ -26,13 +26,12 @@ static const char help[] =
 "ZoomBlaster file " ZOOMBLASTER_VERSION " - single files to and from Commodore disks,\n"
 "with a ZoomFloppy\n"
 "\n"
-"  file list --device 8                  Show what is on the disk\n"
-"  file read --device 8 \"MY GAME\"        Copy a file from the disk to this folder\n"
-"  file read --device 8 \"*\"              Copy all files from the disk\n"
-"  file write --device 8 mygame.prg      Copy a file to the disk and check it\n"
-"  file delete --device 8 \"MY GAME\"      Delete a file from the disk. Asks first\n"
-"  file rename --device 8 \"OLD NAME\" \"NEW NAME\"\n"
-"                                        Give a file on the disk another name\n"
+"  file list                             Show what is on the disk\n"
+"  file read \"MY GAME\"                   Copy a file from the disk to this folder\n"
+"  file read \"*\"                         Copy all files from the disk\n"
+"  file write mygame.prg                 Copy a file to the disk and check it\n"
+"  file delete \"MY GAME\"                 Delete a file from the disk. Asks first\n"
+"  file rename \"OLD NAME\" \"NEW NAME\"     Give a file on the disk another name\n"
 "  file detect                           Show the drives that are connected\n"
 "  file reset                            Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
@@ -40,7 +39,8 @@ static const char help[] =
 "character. Capital letters do not matter. Put names in quotes.\n"
 "\n"
 "Options:\n"
-"  --device N       Device number of the drive, usually 8 (the default) to 11\n"
+"  --device N       Device number of the drive, usually 8 to 11. You can leave it\n"
+"                   out if only one drive is connected\n"
 "  --drive N        Dual drives only: 0 (the default) or 1\n"
 "  --log FILE       Save a log of everything that was sent and received\n"
 "  --verbose        Show that log on the screen while working\n"
@@ -156,7 +156,7 @@ static session *session_open(zb_adapter *adapter, const options *o, int *exit_co
     *exit_code = zb_connect(adapter, &o->common, &s->drive);
     if (*exit_code >= 0) { free(s); return NULL; }
     *exit_code = EXIT_FAILED;
-    printf("Device %d: %s\n", o->common.device, s->drive.model);
+    printf("Device %d: %s\n", s->drive.device, s->drive.model);
     fflush(stdout);
     s->started = now(s);
     s->transfer.drive = &s->drive;
@@ -747,7 +747,7 @@ int main(int count, char **words)
     const char *verb;
     int exit_code;
     bool takes_names;
-    o.common.program = "file"; o.common.device = 8; o.retries = 2; o.type = -1;
+    o.common.program = "file"; o.retries = 2; o.type = -1;
     o.names = calloc((size_t)count + 1, sizeof *o.names);
     if (!o.names) return EXIT_FAILED;
     exit_code = parse(count, words, &o);

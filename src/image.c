@@ -26,14 +26,12 @@ static const char help[] =
 "with a ZoomFloppy\n"
 "\n"
 "  image detect                          Show the drives that are connected\n"
-"  image read --device 8 mydisk.d64      Read a whole disk into an image file\n"
-"  image write --device 8 mydisk.d64     Write an image file to a disk and check it.\n"
+"  image read mydisk.d64                 Read a whole disk into an image file\n"
+"  image write mydisk.d64                Write an image file to a disk and check it.\n"
 "                                        ERASES EVERYTHING on the disk\n"
-"  image format --device 8 --name \"MY DISK\"\n"
-"                                        Format a disk. ERASES EVERYTHING on it\n"
-"  image relabel --device 8 --name \"NEW NAME\"\n"
-"                                        Give a disk another name. Keeps its files\n"
-"  image bus-test --device 8             Test the connection to a drive. Does not\n"
+"  image format --name \"MY DISK\"         Format a disk. ERASES EVERYTHING on it\n"
+"  image relabel --name \"NEW NAME\"       Give a disk another name. Keeps its files\n"
+"  image bus-test                        Test the connection to a drive. Does not\n"
 "                                        touch the disk\n"
 "  image reset                           Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
@@ -43,7 +41,8 @@ static const char help[] =
 "  .d80  8050                   .d82  SFD-1001, 8250       .d67  2040, 3040\n"
 "\n"
 "Options:\n"
-"  --device N       Device number of the drive, usually 8 (the default) to 11\n"
+"  --device N       Device number of the drive, usually 8 to 11. You can leave it\n"
+"                   out if only one drive is connected\n"
 "  --drive N        Dual drives only: 0 (the default) or 1\n"
 "  --log FILE       Save a log of everything that was sent and received\n"
 "  --verbose        Show that log on the screen while working\n"
@@ -122,7 +121,7 @@ static int bus_test(zb_adapter *adapter, const options *o)
     bool all_good;
     int exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
-    printf("Device %d: %s\nTesting the connection. This takes a minute or two. The disk is not touched.\n", o->common.device, drive.model);
+    printf("Device %d: %s\nTesting the connection. This takes a minute or two. The disk is not touched.\n", drive.device, drive.model);
     result = zb_bus_test(&drive, &all_good);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
     puts(all_good ? "\nGood: everything arrives in the end." : "\nNOT GOOD: some data does not arrive. Please keep the log.");
@@ -227,7 +226,7 @@ static int format_disk(zb_adapter *adapter, const options *o)
         fputs("--sides is only for a full format in a 1571.\n", stderr);
         return EXIT_USAGE;
     }
-    printf("Device %d: %s\n", o->common.device, drive.model);
+    printf("Device %d: %s\n", drive.device, drive.model);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) return exit_code;
     sides = o->sides ? o->sides : drive.sides == 1 ? 1 : 2;
@@ -255,7 +254,7 @@ static int relabel_disk(zb_adapter *adapter, const options *o)
     zb_prepare_disk_text(o->name, name, sizeof name);            /* checked before, in main */
     exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
-    printf("Device %d: %s\n", o->common.device, drive.model);
+    printf("Device %d: %s\n", drive.device, drive.model);
     if (drive.family == ZB_FAMILY_UNKNOWN) { fputs("ZoomBlaster does not know where this kind of drive keeps the name of a disk.\n", stderr); return EXIT_FAILED; }
     if (zb_drive_is_write_protected(&drive) == 1) return zb_explain_write_protected("Nothing was changed.");
     result = zb_read_disk_title(&drive, &before, false);
@@ -362,7 +361,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
     exit_code = EXIT_FAILED;
     if (!zb_format_fits_drive(format, drive.family)) {
         fprintf(stderr, "Device %d is a %s. It cannot read a .%s disk; use a file name ending in .%s instead.\n",
-                o->common.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
+                drive.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
         return EXIT_FAILED;
     }
 
@@ -374,7 +373,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
     memset(&screen, 0, sizeof screen);
     screen.live = zb_system_is_screen() && !o->common.verbose;
 
-    printf("Device %d: %s\nReading a %s into %s\n", o->common.device, drive.model, format->description, o->filename);
+    printf("Device %d: %s\nReading a %s into %s\n", drive.device, drive.model, format->description, o->filename);
     fflush(stdout);
     started = adapter->transport->now_ms(adapter->transport);
     result = zb_read_disk(&reader);
@@ -466,10 +465,10 @@ static int write_disk(zb_adapter *adapter, const options *o)
     exit_code = EXIT_FAILED;
     if (!zb_format_fits_drive(format, drive.family)) {
         fprintf(stderr, "Device %d is a %s. It cannot write a .%s image, only .%s.\n",
-                o->common.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
+                drive.device, drive.model, format->extension, zb_format_usual_for(drive.family)->extension);
         goto done;
     }
-    printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", o->common.device, drive.model, o->filename, format->description, name, id);
+    printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", drive.device, drive.model, o->filename, format->description, name, id);
     if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) goto done;
@@ -533,7 +532,7 @@ int main(int count, char **words)
     options o = { 0 };
     char log_name[1100] = "";
     int exit_code;
-    o.common.program = "image"; o.common.device = 8; o.retries = 2;
+    o.common.program = "image"; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
     if (strcmp(o.common.verb, "read") && strcmp(o.common.verb, "write") && strcmp(o.common.verb, "detect") && strcmp(o.common.verb, "reset") && strcmp(o.common.verb, "format") && strcmp(o.common.verb, "relabel") && strcmp(o.common.verb, "bus-test")) return zb_usage_error(&o.common, "Unknown command", o.common.verb);

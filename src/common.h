@@ -13,7 +13,7 @@ enum exit_code { EXIT_PERFECT = 0, EXIT_BAD_SECTORS = 1, EXIT_USAGE = 2, EXIT_FA
 
 typedef struct common_options {
     const char *program, *verb, *log_filename;
-    int device, unit, adapter;
+    int device, unit, adapter;           /* device: only if device_given */
     bool device_given;
     bool force, verbose, end_stuck;
 } common_options;

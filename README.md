@@ -46,6 +46,7 @@ Most of these programs come from OpenCBM. The one for whole 1581 disks is new. S
 |---|---|---|---|
 | **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
 | **New** | Fast copying of whole 1581 disks | Works, and reads a disk in 5 and a half minutes | Reported as not working ([#89](https://github.com/OpenCBM/OpenCBM/issues/89)) |
+| **New** | Finding your drive | If only one is connected, no device number is needed | Always needs the number |
 | **New** | REL files | Reads and writes them, with their record length and index | Does not know them |
 | **New** | When a drive stops answering | Resets it and carries on at the same sector | Start again yourself |
 | **New** | A stuck ZoomFloppy | `reset` frees it | Unplug it and plug it back in |
@@ -79,7 +80,9 @@ OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and pa
 
 ## All commands
 
-Put `.\` in front of each command. Add `--device 9` and so on if your drive is not number 8.
+Put `.\` in front of each command. If one drive is connected, ZoomBlaster finds it by itself. If there are more, it shows them and asks you to choose one: add `--device 9` and so on to the command. It never guesses, because that could erase the wrong disk.
+
+Add `--help` to see all options, for example `.\image --help`. `/?` works too.
 
 **`image`: whole disks**
 
@@ -133,17 +136,17 @@ See which drives are connected:
 
     .\image detect
 
-Read a disk in drive 8:
+Read a disk:
 
-    .\image read --device 8 mydisk.d64
+    .\image read mydisk.d64
 
 Write an image file to a disk. **This erases everything on the disk.** ZoomBlaster shows you the disk's name and asks first:
 
-    .\image write --device 8 mydisk.d64
+    .\image write mydisk.d64
 
 Format a disk. **This erases everything on it.** ZoomBlaster shows you the disk's name and asks first:
 
-    .\image format --device 8 --name "MY DISK"
+    .\image format --name "MY DISK"
 
 If the ZoomFloppy is stuck, free it without unplugging anything:
 
@@ -157,27 +160,27 @@ See all the options:
 
 Show what is on a disk:
 
-    .\file list --device 8
+    .\file list
 
 Copy a file from the disk to your PC:
 
-    .\file read --device 8 "MY GAME"
+    .\file read "MY GAME"
 
 Copy all files from the disk into a folder that you made:
 
-    .\file read --device 8 "*" --to myfolder
+    .\file read "*" --to myfolder
 
 Copy a file from your PC to the disk:
 
-    .\file write --device 8 mygame.prg
+    .\file write mygame.prg
 
 Give a file on the disk another name. The old name comes first:
 
-    .\file rename --device 8 "OLD NAME" "NEW NAME"
+    .\file rename "OLD NAME" "NEW NAME"
 
 Delete a file from the disk. ZoomBlaster shows you what it will delete and asks first:
 
-    .\file delete --device 8 "MY GAME"
+    .\file delete "MY GAME"
 
 In a name, `*` stands for anything and `?` stands for one character.
 
@@ -196,11 +199,11 @@ A REL file consists of records that all have the same length, like cards in a bo
 
 So ZoomBlaster saves a REL file with the ending `.R00`. Such a file also holds the record length and the exact name. VICE can use it too. To copy it to a disk again:
 
-    .\file write --device 8 "ADDRESS BOOK.R00"
+    .\file write "ADDRESS BOOK.R00"
 
 If you have a `.rel` file from somewhere else, you need to know the length of its records:
 
-    .\file write --device 8 --record-length 100 addresses.rel
+    .\file write --record-length 100 addresses.rel
 
 The last block of a REL file is always filled up with empty records. The drive does that too.
 
@@ -208,27 +211,27 @@ The last block of a REL file is always filled up with empty records. The drive d
 
 Show what the drive last reported, and what that means. Try this when its light blinks:
 
-    .\drive status --device 8
+    .\drive status
 
 Show exactly which drive it is, and which disk is in it. If your drive has an "unknown version" of a ROM, please report the number that ZoomBlaster shows:
 
-    .\drive info --device 8
+    .\drive info
 
 Send the drive a DOS command and see its answer. Commodore's drive manuals list these commands. ZoomBlaster asks first if a command can change the disk:
 
-    .\drive command --device 8 "I0"
+    .\drive command "I0"
 
 Remove unfinished files and make a new map of the free blocks. **Do not do this with GEOS disks**, or with disks that hold data outside their files. ZoomBlaster asks first:
 
-    .\drive validate --device 8
+    .\drive validate
 
 Give a drive another number, so that two drives can work side by side. This lasts until the drive is reset or switched off. Change the first drive before you switch on the second one:
 
-    .\drive set-device --device 8 9
+    .\drive set-device 9
 
 Save part of the drive's memory to a file. The numbers are hexadecimal. This saves the ROM of a 1541:
 
-    .\drive read-memory --device 8 --from C000 --length 4000 rom.bin
+    .\drive read-memory --from C000 --length 4000 rom.bin
 
 ## Using your drives in VICE
 
@@ -252,7 +255,7 @@ If something goes wrong, look at `zoomblaster-vice.log` in your temporary folder
 
 This sends test data to the drive's memory and reads some of it back. It does not touch the disk:
 
-    .\image bus-test --device 8
+    .\image bus-test
 
 ## Writing
 
@@ -270,7 +273,7 @@ A new disk needs a full format. A 1541 takes about a minute and a half, an SFD-1
 
 A disk that this kind of drive has formatted before can be emptied in a few seconds:
 
-    .\image format --device 8 --name "MY DISK" --quick
+    .\image format --name "MY DISK" --quick
 
 A quick format only makes a new, empty directory. It does not check the disk, so use a full format if the disk may be bad.
 
@@ -280,7 +283,7 @@ When the drive is done, ZoomBlaster reads the new directory back to make sure it
 
 This changes the name of the disk itself. Its files stay as they are:
 
-    .\image relabel --device 8 --name "NEW NAME"
+    .\image relabel --name "NEW NAME"
 
 ## Which file name to use
 

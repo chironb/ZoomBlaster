@@ -24,19 +24,20 @@ static const char help[] =
 "\n"
 "  drive detect                          Show the drives that are connected\n"
 "  drive reset                           Free a stuck ZoomFloppy and reset the drives\n"
-"  drive status --device 8               Show what the drive last reported, and what\n"
+"  drive status                          Show what the drive last reported, and what\n"
 "                                        that means\n"
-"  drive info --device 8                 Show what the drive and the disk in it are\n"
-"  drive command --device 8 \"I0\"         Send a DOS command and show the answer\n"
-"  drive validate --device 8             Clean up the disk's map of free blocks\n"
-"  drive set-device --device 8 9         Give the drive another device number, until\n"
+"  drive info                            Show what the drive and the disk in it are\n"
+"  drive command \"I0\"                    Send a DOS command and show the answer\n"
+"  drive validate                        Clean up the disk's map of free blocks\n"
+"  drive set-device 9                    Give the drive another device number, until\n"
 "                                        it is reset or switched off\n"
-"  drive read-memory --device 8 --from C000 --length 4000 rom.bin\n"
+"  drive read-memory --from C000 --length 4000 rom.bin\n"
 "                                        Save a part of the drive's memory to a file.\n"
 "                                        The numbers are hexadecimal\n"
 "\n"
 "Options:\n"
-"  --device N       Device number of the drive, usually 8 (the default) to 11\n"
+"  --device N       Device number of the drive, usually 8 to 11. You can leave it\n"
+"                   out if only one drive is connected\n"
 "  --drive N        Dual drives only: 0 (the default) or 1\n"
 "  --force          Do not ask before changing a disk or replacing a file\n"
 "  --log FILE       Save a log of everything that was sent and received\n"
@@ -349,7 +350,7 @@ int main(int count, char **words)
     const char *verb;
     bool known = false;
     int exit_code;
-    o.common.program = "drive"; o.common.device = 8; o.from = o.length = -1;
+    o.common.program = "drive"; o.from = o.length = -1;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
     verb = o.common.verb;

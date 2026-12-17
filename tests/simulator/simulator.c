@@ -49,7 +49,9 @@ static bool adapter_gone;
 static ucontext_t host_context, firmware_context;
 static bool running_firmware;
 
-static drive1541 simulated_1541;               
+static drive1541 simulated_1541;
+static drive1541 another_1541;                 /* ZB_SIM_ANOTHER: its device number */
+static bool has_another;
 static drive1581 simulated_1581;
 static drive_ieee ieee_drive;
 static enum { DRIVE_NONE, DRIVE_1541, DRIVE_1581, DRIVE_IEEE } drive_kind;
@@ -90,10 +92,14 @@ static void run_drive(void)
     if (dead_at && now_us >= dead_at) dead = true;
     if (drive_kind == DRIVE_1541) {
         if (freeze_at && now_us >= freeze_at) { frozen = true; freeze_at = 0; resets_when_frozen = simulated_1541.resets; }
-        drive1541_set_host_wires(&simulated_1541, adapter_iec_wires());
+        drive1541_set_host_wires(&simulated_1541, adapter_iec_wires() | (has_another ? drive1541_wires(&another_1541) : 0));
         if (frozen && simulated_1541.resets != resets_when_frozen) frozen = false;
         if (frozen || dead) simulated_1541.cpu.cycles = now_us;     /* processor stopped */
         else drive1541_run_until(&simulated_1541, now_us);
+        if (has_another) {
+            drive1541_set_host_wires(&another_1541, adapter_iec_wires() | drive1541_wires(&simulated_1541));
+            drive1541_run_until(&another_1541, now_us);
+        }
     } else if (drive_kind == DRIVE_1581) {
         if (freeze_at && now_us >= freeze_at) { frozen = true; freeze_at = 0; resets_when_frozen = simulated_1581.resets; }
         drive1581_set_host_wires(&simulated_1581, adapter_iec_wires());
@@ -204,7 +210,7 @@ uint8_t sim_pins(int port)
         if (!(low & IEEE_LINE_IFC)) pins |= 0x80;
         return pins | 0x20;
     } else {
-        uint8_t low = adapter_iec_wires() | (drive_kind == DRIVE_1541 ? drive1541_wires(&simulated_1541) : drive_kind == DRIVE_1581 ? drive1581_wires(&simulated_1581) : 0);
+        uint8_t low = adapter_iec_wires() | (drive_kind == DRIVE_1541 ? drive1541_wires(&simulated_1541) | (has_another ? drive1541_wires(&another_1541) : 0) : drive_kind == DRIVE_1581 ? drive1581_wires(&simulated_1581) : 0);
         if (port == SIM_PORT_B) return port_value[SIM_PORT_B];
         if (port == SIM_PORT_C) {                 /* nothing on the IEEE-488 connector: only the pull-ups */
             pins = port_value[SIM_PORT_C] & 0x80;
@@ -458,6 +464,11 @@ static void scene(void)
         if (disk && strstr(disk, ".raw")) { if (!drive1541_load_raw(&simulated_1541, disk)) fail("cannot read the raw disk"); }
         else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors, sides);
         else if (getenv("ZB_SIM_BLANK")) drive1541_insert_blank(&simulated_1541);
+        if (getenv("ZB_SIM_ANOTHER")) {
+            has_another = true;
+            if (!drive1541_load_rom(&another_1541, setting("ZB_SIM_ROM", ""))) fail("cannot read the ROM");
+            drive1541_power_on(&another_1541, atoi(getenv("ZB_SIM_ANOTHER")));
+        }
         simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
     } else if (drive_kind == DRIVE_1581) {
         if (!drive1581_load_rom(&simulated_1581, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 32 KB 1581 DOS ROM file");

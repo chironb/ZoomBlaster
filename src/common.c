@@ -76,9 +76,13 @@ static zb_result identify(zb_adapter *adapter, zb_drive *drive)
     return result == ZB_OK ? zb_drive_identify(drive) : result;
 }
 
+/* Where to look for drives. Other numbers need a special command, and then
+ * --device. */
+enum { FIRST_USUAL_DEVICE = 8, LAST_USUAL_DEVICE = 15 };
+
 static int detect(zb_adapter *adapter, const common_options *o)
 {
-    int found = 0, first = o->device_given ? o->device : 8, last = o->device_given ? o->device : 15;
+    int found = 0, first = o->device_given ? o->device : FIRST_USUAL_DEVICE, last = o->device_given ? o->device : LAST_USUAL_DEVICE;
     for (int device = first; device <= last; device++) {
         zb_drive drive;
         zb_result result;
@@ -111,13 +115,56 @@ static int reset(zb_adapter *adapter, const common_options *o)
 }
 
 
+/* Without --device: uses the drive if there is just one. With more of them it
+ * shows which ones there are and stops, because a guess could change the wrong
+ * disk. Returns -1 to carry on, or an exit code. */
+static int choose_device(zb_adapter *adapter, int *chosen)
+{
+    int found[LAST_USUAL_DEVICE - FIRST_USUAL_DEVICE + 1], count = 0;
+    bool was_reset = false;
+    for (int device = FIRST_USUAL_DEVICE; device <= LAST_USUAL_DEVICE; device++) {
+        zb_drive drive;
+        zb_result result;
+        zb_drive_init(&drive, adapter, device, 0);
+        if (zb_drive_is_present(&drive, &result)) found[count++] = device;
+        else if (result == ZB_CANCELLED) { fputs("Cancelled.\n", stderr); return EXIT_CANCELLED; }
+        else if (result != ZB_OK) {
+            /* A drive that hangs can make it look as if every number is taken.
+             * Reset the drives and look again from the start. */
+            if (result == ZB_GONE || was_reset || zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) {
+                fprintf(stderr, "Stopped: %s.\n", zb_result_text(result));
+                return EXIT_FAILED;
+            }
+            zb_log("looking for the drives again");
+            was_reset = true; count = 0; device = FIRST_USUAL_DEVICE - 1;
+        }
+    }
+    zb_log("looked for drives: found %d", count);
+    if (count == 1) { *chosen = found[0]; return -1; }
+    if (!count) { fputs("No drives found.\n", stderr); no_drives_hint(adapter); return EXIT_FAILED; }
+    fputs("More than one drive is connected:\n", stderr);
+    for (int i = 0; i < count; i++) {
+        zb_drive drive;
+        zb_drive_init(&drive, adapter, found[i], 0);
+        if (identify(adapter, &drive) == ZB_OK) fprintf(stderr, "  Device %2d: %s\n", found[i], drive.model);
+        else fprintf(stderr, "  Device %2d\n", found[i]);
+    }
+    fprintf(stderr, "Please say which one to use, for example: --device %d\n", found[0]);
+    return EXIT_USAGE;
+}
+
 /* Finds the drive and asks what it is. Returns -1 to carry on, or an exit code. */
 int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
 {
     zb_result result;
-    zb_drive_init(drive, adapter, o->device, o->unit);
+    int device = o->device;
+    if (!o->device_given) {
+        int exit_code = choose_device(adapter, &device);
+        if (exit_code >= 0) return exit_code;
+    }
+    zb_drive_init(drive, adapter, device, o->unit);
     if (!zb_drive_is_present(drive, &result)) {
-        if (result == ZB_OK) { fprintf(stderr, "No drive answers as device %d.\n", o->device); no_drives_hint(adapter); return EXIT_FAILED; }
+        if (result == ZB_OK) { fprintf(stderr, "No drive answers as device %d.\n", device); no_drives_hint(adapter); return EXIT_FAILED; }
         if (result == ZB_CANCELLED) { fputs("Cancelled.\n", stderr); return EXIT_CANCELLED; }
         if (result == ZB_GONE || zb_adapter_recover(adapter, "the drive did not answer at first") != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return EXIT_FAILED; }
     }
@@ -132,7 +179,7 @@ int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
     /* A 1571 starts as a 1541 and sees only one side of its disks. */
     if (result == ZB_OK && drive->family == ZB_FAMILY_157X && drive->sides == 2) result = zb_drive_command(drive, "U0>M1", -1);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
-    if (o->unit && drive->units == 1) { fprintf(stderr, "Device %d is a %s. It has only one drive, number 0, so leave out --drive 1.\n", o->device, drive->model); return EXIT_USAGE; }
+    if (o->unit && drive->units == 1) { fprintf(stderr, "Device %d is a %s. It has only one drive, number 0, so leave out --drive 1.\n", device, drive->model); return EXIT_USAGE; }
     return -1;
 }
 

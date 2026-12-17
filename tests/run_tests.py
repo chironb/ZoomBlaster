@@ -829,6 +829,35 @@ def _(n):
     r = File(n, ["write", "--record-length", "100", path], disk=prepared("1541", False), save=disk); check(r, r.code == 0, "write")
     r = ViceRun(n, [w for k in (50, 1, 300, 128, 3) for w in ("record", "CARDS", "100", str(k))], "1541", disk=disk); check(r, all(f"CARD {k:03d} " in r.text for k in (50, 1, 300, 128, 3)), "find the right cards")
 
+# ---- leaving out --device ----
+@test("no --device: the only drive", rom=True)
+def _(n):
+    for device in (8, 9, 10):
+        r = File(n, ["list"], disk=prepared("1541", True), device=device); check(r, r.code == 0 and f"Device {device}: 1541" in r.text and "5 files" in r.text, "find it")
+    r = Run(n, ["read", "--force"], "a.d64", disk=D64, device=11); perfect(r, d64); check(r, "Device 11: 1541" in r.text, "say which one")
+    r = Drive(n, ["info"], disk=prepared("1541", True), device=9); check(r, r.code == 0 and "Device 9: 1541" in r.text, "drive program")
+@test("no --device: the only drive is an SFD-1001")
+def _(n): r = File(n, ["list"], disk=prepared("sfd", True), **SFD); check(r, r.code == 0 and "Device 11: SFD-1001" in r.text and "5 files" in r.text, "find it")
+@test("no --device: two drives", rom=True)
+def _(n):
+    disk = after(n, "1541"); two = dict(disk=prepared("1541", True), device=8, another=9)
+    for tool, words in ((File, ["write", "--force", "notes.seq"]), (File, ["delete", "--force", "*"]), (File, ["list"]), (Drive, ["command", "--force", "S:*"]), (Run, ["format", "--force", "--name", "x"])):
+        r = tool(n, words, save=disk, **two); check(r, r.code == 2 and "More than one drive" in r.text and "Device  8: 1541" in r.text and "Device  9: 1541" in r.text and "--device 8" in r.text, "ask which one"); intact(n, "1541", {}, [], disk)
+    r = File(n, ["list", "--device", "8"], **two); check(r, r.code == 0 and "5 files" in r.text, "use the one that was named")
+    r = Drive(n, ["info", "--device", "9"], **two); check(r, "Device 9: 1541" in r.text, "or the other one")
+    r = Drive(n, ["detect"], **two); check(r, r.code == 0 and "Device  8" in r.text and "Device  9" in r.text, "detect shows both")
+@test("no --device: no drive")
+def _(n):
+    for words in (["list"], ["write", "tiny.prg"]): r = File(n, words, drive="none"); check(r, r.code == 3 and "No drives found" in r.text and "switched on" in r.text, "explain")
+    r = File(n, ["list", "--device", "9"], disk=prepared("sfd", True), **SFD); check(r, r.code == 3 and "No drive answers as device 9" in r.text, "a named one is never replaced by another")
+@test("no --device: the drive hangs at first", rom=True)
+def _(n):
+    for when in (1900, 2005, 2020): r = File(n, ["list"], disk=prepared("1541", True), device=9, freeze_ms=when); check(r, r.code == 0 and "Device 9: 1541" in r.text and "5 files" in r.text, f"recover {when}")
+@test("help")
+def _(n):
+    for tool in (Run, File, Drive):
+        for word in ("--help", "-h", "/?"): r = tool(n, [word]); check(r, r.code == 0 and "You can leave it" in r.text and "the default) to 11" not in r.text and max(map(len, r.text.splitlines())) <= 84, "fit the screen")
+
 def run_one(entry):
     name, rom, function = entry
     if rom == "1571" and not options.rom1571: return name, "skipped (no 1571 ROM)"
