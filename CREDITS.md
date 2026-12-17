@@ -6,7 +6,7 @@ It stands on many years of work by other people.
 
 **The ZoomFloppy and its firmware (xum1541)** are by Nate Lawson, with Jim Brain (RETRO Innovations) who makes the ZoomFloppy. IEEE-488 support is by Thomas Winkler, and the fast serial code follows Till Harbaum's xu1541. ZoomBlaster talks to this firmware as it is. An unchanged copy of its source, version 8, is in `tests/firmware/original` for the tests only. License: GPL version 2 or later; see each file.
 
-**The fast reader and writer for the 1541** are in `drivecode`, unchanged from OpenCBM. `turboread1541.a65` and `turbowrite1541.a65` are by Joe Forster/STA. `filewrite1541.a65` (in OpenCBM: `turbowrite1541.a65` of libcbmcopy) is also by Joe Forster/STA. `s1.a65` and `s1w.a65` are by Michael Klein. Their license is at the top of each file.
+**The fast readers and writers for the 1541 and 1571** are in `drivecode` and come from OpenCBM. `turboread1541.a65`, `turbowrite1541.a65`, `turboread1571.a65` and `turbowrite1571.a65` are by Joe Forster/STA. They are unchanged, except for one corrected instruction in `turbowrite1571.a65`, which is marked there. `filewrite1541.a65` (in OpenCBM: `turbowrite1541.a65` of libcbmcopy) is also by Joe Forster/STA. `s1.a65` and `s1w.a65` are by Michael Klein. Their license is at the top of each file.
 
 **[OpenCBM](https://github.com/OpenCBM/OpenCBM)**, by Michael Klein, Spiro Trikaliotis, Wolfgang Moser and many others, showed how all of this is done. The table that recognizes drives by their ROM signature started with the one from it.
 

@@ -76,10 +76,10 @@ static zb_result identify(zb_adapter *adapter, zb_drive *drive)
     return result == ZB_OK ? zb_drive_identify(drive) : result;
 }
 
-static int detect(zb_adapter *adapter)
+static int detect(zb_adapter *adapter, const common_options *o)
 {
-    int found = 0;
-    for (int device = 8; device <= 15; device++) {
+    int found = 0, first = o->device_given ? o->device : 8, last = o->device_given ? o->device : 15;
+    for (int device = first; device <= last; device++) {
         zb_drive drive;
         zb_result result;
         zb_drive_init(&drive, adapter, device, 0);
@@ -96,7 +96,7 @@ static int detect(zb_adapter *adapter)
         if (adapter->needs_recovery && zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) return EXIT_FAILED;
     }
     if (found) return EXIT_PERFECT;
-    puts("No drives found.");
+    if (o->device_given) printf("No drive answers as device %d.\n", o->device); else puts("No drives found.");
     no_drives_hint(adapter);
     return EXIT_FAILED;
 }
@@ -129,6 +129,8 @@ int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
         if (result == ZB_OK) result = zb_drive_wait_until_ready(drive, 15000);
         if (result == ZB_OK) result = zb_drive_identify(drive);
     }
+    /* A 1571 starts as a 1541 and sees only one side of its disks. */
+    if (result == ZB_OK && drive->family == ZB_FAMILY_157X && drive->sides == 2) result = zb_drive_command(drive, "U0>M1", -1);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
     if (o->unit && drive->units == 1) { fprintf(stderr, "Device %d is a %s. It has only one drive, number 0, so leave out --drive 1.\n", o->device, drive->model); return EXIT_USAGE; }
     return -1;
@@ -156,7 +158,7 @@ int zb_parse_common_option(common_options *o, const char *word, const char *valu
     if (!strcmp(word, "--force")) { o->force = true; return 1; }
     if (!strcmp(word, "--verbose")) { o->verbose = true; return 1; }
     if (!strcmp(word, "--end-stuck")) { o->end_stuck = true; return 1; }
-    if (!strcmp(word, "--device")) good = good && zb_parse_number(value, 4, 30, &o->device);
+    if (!strcmp(word, "--device")) { good = good && zb_parse_number(value, 4, 30, &o->device); o->device_given = good; }
     else if (!strcmp(word, "--drive")) good = good && zb_parse_number(value, 0, 1, &o->unit);
     else if (!strcmp(word, "--adapter")) good = good && zb_parse_number(value, 0, 15, &o->adapter);
     else if (!strcmp(word, "--log")) o->log_filename = value;
@@ -228,7 +230,7 @@ int zb_run(const common_options *o, zb_work work, const void *options, const cha
     if (result != ZB_OK) { explain_open_failure(o, result); exit_code = EXIT_FAILED; }
     else {
         if (adapter.was_interrupted) puts("An earlier program left the ZoomFloppy stuck. Freed it.");
-        exit_code = !strcmp(o->verb, "detect") ? detect(&adapter) : !strcmp(o->verb, "reset") ? reset(&adapter, o) : work(&adapter, options);
+        exit_code = !strcmp(o->verb, "detect") ? detect(&adapter, o) : !strcmp(o->verb, "reset") ? reset(&adapter, o) : work(&adapter, options);
         zb_adapter_close(&adapter);
     }
     if (!log_name && (exit_code == EXIT_FAILED || (result == ZB_OK && adapter.recoveries && exit_code != EXIT_CANCELLED && strcmp(o->verb, "reset")))) log_name = default_log;

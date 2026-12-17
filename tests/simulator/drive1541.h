@@ -1,4 +1,5 @@
-/* ZoomBlaster test simulator: a Commodore 1541 running its real DOS ROM.
+/* ZoomBlaster test simulator: a Commodore 1541 or 1571 running its
+ * real DOS ROM.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef ZB_DRIVE1541_H
 #define ZB_DRIVE1541_H
@@ -18,13 +19,16 @@ typedef struct via6522 {
 
 typedef struct drive1541 {
     cpu6502 cpu;
-    uint8_t ram[2048], rom[16384];
+    uint8_t ram[2048], rom[32768];
+    bool is_1571;                /* two heads, 2 MHz, and more ROM */
+    uint8_t burst_chip[16], half_cycle;
+    bool byte_ready, disk_chip_busy;
     via6522 serial_via, disk_via;
     int device_number;
     uint8_t host_wires;          /* wires pulled low by everyone else */
     bool last_atn;
-    uint8_t *track_data[84];     /* GCR bytes, indexed by half track (2 = track 1) */
-    size_t track_length[84];
+    uint8_t *track_data[168];    /* GCR bytes, indexed by half track (2 = track 1); the second side follows the first */
+    size_t track_length[168];
     int half_track, last_stepper;
     size_t head_position;
     int byte_countdown;
@@ -36,10 +40,11 @@ typedef struct drive1541 {
     uint64_t bytes_written;
 } drive1541;
 
+/* A 32 KB ROM makes it a 1571. */
 bool drive1541_load_rom(drive1541 *drive, const char *filename);
 void drive1541_power_on(drive1541 *drive, int device_number);
 /* error_codes may be NULL; otherwise one D64-style error byte per sector. */
-void drive1541_insert_disk(drive1541 *drive, const uint8_t *image, const uint8_t *error_codes);
+void drive1541_insert_disk(drive1541 *drive, const uint8_t *image, const uint8_t *error_codes, int sides);
 /* The raw disk, as it lies under the head: every track with its length. */
 bool drive1541_save_raw(const drive1541 *drive, const char *filename);
 bool drive1541_load_raw(drive1541 *drive, const char *filename);

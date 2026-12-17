@@ -138,6 +138,10 @@ static int format_failed(const zb_drive *drive, int dos_error, bool quick)
     fprintf(stderr, "The drive says: %s\n", drive->status_text);
     if (quick) fputs("A quick format only works on a disk that this kind of drive has formatted before.\n"
                      "Is the right disk in the drive, with the door closed? If so, leave out --quick\nto format it from scratch.\n", stderr);
+    else if (dos_error == 74)
+        fputs("The drive does not notice a disk that is turning. Is there one in it, with the door closed?\n"
+              "If so, listen: if the motor does not run, check the cable and the power plug between the\n"
+              "drive's circuit board and its mechanism.\n", stderr);
     else fputs("The disk could not be formatted. Is it in the drive, with the door closed? If so, it may\n"
                "be damaged or high density (these drives need double density disks), or the drive's\n"
                "head may need cleaning.\n", stderr);

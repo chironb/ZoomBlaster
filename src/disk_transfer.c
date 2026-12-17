@@ -12,17 +12,27 @@ enum { DATA_CHANNEL = 2, CODE_ID_MISMATCH = 11, CODE_NO_SYNC = 3, CODE_MISMATCH 
 
 static void notice(zb_disk_transfer *r, const char *text) { zb_log("%s", text); if (r->on_notice) r->on_notice(r, text); }
 
-/* ---- fast transfer: a small program running inside the 1541 ----
- * The programs are OpenCBM's: "turboread1541" and "turbowrite1541" by Joe
- * Forster/STA read and write sectors, "s1" by Michael Klein moves the bytes. */
+/* ---- fast transfer: a small program running inside the 1541 or 1571 ----
+ * The programs are OpenCBM's: "turboread" and "turbowrite" by Joe Forster/STA
+ * read and write sectors, "s1" by Michael Klein moves the bytes. */
+typedef struct fast_program { const uint8_t *code; int length; } fast_program;
+
+static fast_program fast_program_for(const zb_disk_transfer *r)
+{
+    static const fast_program programs[2][2] = {
+        { { drivecode_turboread1541, sizeof drivecode_turboread1541 }, { drivecode_turbowrite1541, sizeof drivecode_turbowrite1541 } },
+        { { drivecode_turboread1571, sizeof drivecode_turboread1571 }, { drivecode_turbowrite1571, sizeof drivecode_turbowrite1571 } } };
+    return programs[r->drive->family == ZB_FAMILY_157X][r->job == ZB_JOB_WRITE];
+}
+
 static zb_result fast_start(zb_disk_transfer *r)
 {
+    fast_program program = fast_program_for(r);
     zb_adapter *adapter = r->drive->adapter;
     zb_result result;
     int answer;
     zb_log("starting the fast %s in the drive", r->job == ZB_JOB_WRITE ? "writer" : "reader");
-    if (r->job == ZB_JOB_WRITE) result = zb_drive_write_memory(r->drive, 0x0500, drivecode_turbowrite1541, sizeof drivecode_turbowrite1541);
-    else result = zb_drive_write_memory(r->drive, 0x0500, drivecode_turboread1541, sizeof drivecode_turboread1541);
+    result = zb_drive_write_memory(r->drive, 0x0500, program.code, program.length);
     if (result == ZB_OK) result = zb_drive_write_memory(r->drive, 0x0700, drivecode_s1, sizeof drivecode_s1);
     if (result == ZB_OK) result = zb_drive_command(r->drive, "U4:", -1);
     if (result != ZB_OK) return result;
@@ -120,8 +130,9 @@ static zb_result prepare_drive(zb_disk_transfer *r, bool fast, bool first_time)
     char command[8];
     zb_result result;
     int status;
-    if (!strcmp(r->format->extension, "d71")) {
-        result = zb_drive_command(r->drive, "U0>M1", -1);       /* 1571: use both sides */
+    if (!strcmp(r->format->extension, "d71") || (fast && r->drive->family == ZB_FAMILY_157X)) {
+        /* 1571: use both sides. The fast programs need this mode for any disk. */
+        result = zb_drive_command(r->drive, "U0>M1", -1);
         if (result != ZB_OK) return result;
     }
     snprintf(command, sizeof command, "I%d", r->drive->unit);
@@ -231,9 +242,16 @@ enum { TURN_MS = 200, FIRST_GAP_MS = 124, LONGEST_GAP_MS = 185, GAP_TOO_SHORT_MS
 /* A real SFD-1001 needs more than 110 ms for writing. */
 static const int write_gaps[] = { 150, 165, 180 };
 
+/* With the fast programs the same holds. Measured on simulated drives: a 1571
+ * needs about 90 ms between two sectors for reading and 100 for writing, and a
+ * 1541 about 180, so these have some margin. A drive that still misses sectors
+ * gets a longer gap, and in the end the old way: three sectors further, one
+ * turn later. That works with any drive. */
+enum { FAST_1571_READ_GAP_MS = 110, FAST_1571_WRITE_GAP_MS = 120, FAST_1541_GAP_MS = 186, FAST_LONGER_MS = 20, NEXT_TURN = 0 };
+
 static int interleave_for(const zb_disk_transfer *r, bool fast, int sectors)
 {
-    if (fast) return 3;
+    if (fast) return r->fast_gap_ms == NEXT_TURN ? 3 : (r->fast_gap_ms * sectors + TURN_MS - 1) / TURN_MS;
     if (!r->drive->adapter->is_ieee488) return r->job == ZB_JOB_WRITE ? 14 : 10;
     return (r->gap_ms * sectors + TURN_MS - 1) / TURN_MS;
 }
@@ -253,7 +271,17 @@ static void tune_gap(zb_disk_transfer *r, int track, int sectors, int steps, uin
     zb_log("TUNING: track %d took %d ms per sector instead of %d; new gap %d ms", track, average, expected, r->gap_ms);
 }
 
-/* Writing cannot be judged the same way, because most drives wait one more turn
+static void tune_fast_gap(zb_disk_transfer *r, int track, int sectors, int steps, uint64_t elapsed_ms)
+{
+    int average, expected = interleave_for(r, true, sectors) * TURN_MS / sectors;
+    if (steps < 8 || r->fast_gap_ms == NEXT_TURN) return;
+    average = (int)(elapsed_ms / (uint64_t)steps);
+    if (average <= expected + GAP_TOO_SHORT_MS) return;
+    r->fast_gap_ms = r->fast_gap_ms + FAST_LONGER_MS < LONGEST_GAP_MS ? r->fast_gap_ms + FAST_LONGER_MS : NEXT_TURN;
+    zb_log("TUNING: track %d took %d ms per sector instead of %d; new fast gap %d ms", track, average, expected, r->fast_gap_ms);
+}
+
+/* Writing to IEEE-488 drives cannot be judged the same way, because most wait one more turn
  * to check each sector. So the first tracks each try another gap, and the rest
  * of the disk uses the one that was fastest. */
 static void try_write_gaps(zb_disk_transfer *r, int track, int steps, uint64_t elapsed_ms)
@@ -298,6 +326,7 @@ static zb_result do_tracks(zb_disk_transfer *r, bool *fast, bool only_bad)
             }
             if (r->on_sector) r->on_sector(r, track, sector, r->codes[first + sector]);
         }
+        if (*fast && !only_bad && r->jams == jams_before) tune_fast_gap(r, track, sectors, steps, last_done - first_done);
         if (!*fast && !only_bad && r->jams == jams_before && r->drive->adapter->is_ieee488) {
             if (r->job == ZB_JOB_WRITE) try_write_gaps(r, track, steps, last_done - first_done);
             else tune_gap(r, track, sectors, steps, last_done - first_done);
@@ -313,9 +342,45 @@ static bool any_bad(const zb_disk_transfer *r)
     return false;
 }
 
-static bool can_be_fast(const zb_disk_transfer *r)
+/* The 1571's fast programs use routines from the drive's own ROM. They sit in
+ * the same places in 310654-03 and 310654-05. Any other ROM is fine too if the
+ * same bytes are there; if not, standard transfer works with all of them. */
+static bool has_1571_routines(zb_drive *drive)
 {
-    return r->allow_fast && r->drive->family == ZB_FAMILY_1541 && !r->drive->adapter->is_ieee488 && !strcmp(r->format->extension, "d64");
+    static const struct { uint16_t address; uint8_t bytes[16]; } routines[] = {          /* none may cross a page: M-R cannot */
+        { 0x960d, { 0x20, 0x00, 0x96, 0x2c, 0x0f, 0x18, 0x30, 0xfb, 0xad, 0x01, 0x1c, 0xaa, 0xbd, 0x0d, 0xa0, 0x85 } },     /* read a sector */
+        { 0x970f, { 0xa5, 0x12, 0x85, 0x16, 0xa5, 0x13, 0x85, 0x17, 0xa0, 0x00, 0xb1, 0x32, 0x85, 0x18, 0xc8, 0xb1 } },     /* find a sector */
+        { 0x9775, { 0x20, 0xe9, 0xf5, 0x85, 0x3a, 0xad, 0x00, 0x1c, 0x29, 0x10, 0xd0, 0x05, 0xa9, 0x08, 0x4c, 0xb5 } },     /* write a sector */
+        { 0x97d9, { 0x18, 0x30, 0xfb, 0xad, 0x0c, 0x1c, 0x09, 0xe0, 0x8d, 0x0c, 0x1c, 0xa9, 0x00, 0x8d, 0x03, 0x1c } },     /* its end; after $97e8 they differ */
+        { 0x99b5, { 0xa4, 0x3f, 0x99, 0x00, 0x00, 0xa5, 0x50, 0xf0, 0x03, 0x20, 0xf9, 0x97, 0x20, 0x8f, 0xf9, 0xa6 } },     /* end a job */
+        { 0xd57d, { 0x8d, 0x4d, 0x02, 0x95, 0x00, 0x9d, 0x5b, 0x02, 0x60, 0xa9, 0x80, 0xd0, 0x02, 0xa9, 0x90, 0x05 } },     /* start a job */
+        { 0xd600, { 0xac, 0x99, 0x02, 0xad, 0x9a, 0x02, 0x38, 0xf9, 0xdb, 0xfe, 0x8d, 0x9a, 0x02, 0xb9, 0xdb, 0xfe } },     /* try beside the track */
+        { 0xd6a6, { 0xa5, 0x6a, 0x29, 0x3f, 0xa8, 0xad, 0x6d, 0x02, 0x4d, 0x00, 0x1c, 0x8d, 0x00, 0x1c, 0xbd, 0x5b } },     /* try again */
+    };
+    uint8_t found[16];
+    if (drive->fast_programs_fit) return drive->fast_programs_fit > 0;
+    drive->fast_programs_fit = -1;
+    for (size_t i = 0; i < sizeof routines / sizeof routines[0]; i++) {
+        if (zb_drive_read_memory(drive, routines[i].address, found, 16) != ZB_OK || memcmp(found, routines[i].bytes, 16)) {
+            zb_log("the ROM is different at %04x, so no fast transfer", routines[i].address);
+            return false;
+        }
+    }
+    drive->fast_programs_fit = 1;
+    return true;
+}
+
+static bool can_be_fast(zb_disk_transfer *r)
+{
+    if (!r->allow_fast || r->drive->adapter->is_ieee488) return false;
+    if (r->drive->family == ZB_FAMILY_157X) {
+        bool first_look = !r->drive->fast_programs_fit;
+        if (r->drive->sides != 2) return false;
+        if (has_1571_routines(r->drive)) return true;
+        if (first_look) notice(r, "Fast transfer does not fit this drive's ROM. Using standard speed, which takes much longer.");
+        return false;
+    }
+    return r->drive->family == ZB_FAMILY_1541 && !strcmp(r->format->extension, "d64");
 }
 
 /* Ends whatever runs in the drive, so that another job can begin. */
@@ -342,6 +407,7 @@ static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bo
 {
     zb_result result;
     if (r->on_job) r->on_job(r, job, only_bad);
+    r->fast_gap_ms = r->drive->family != ZB_FAMILY_157X ? FAST_1541_GAP_MS : job == ZB_JOB_WRITE ? FAST_1571_WRITE_GAP_MS : FAST_1571_READ_GAP_MS;
     r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
     result = start_job(r, job, fast, first_time);
     return result == ZB_OK ? do_tracks(r, fast, only_bad) : result;

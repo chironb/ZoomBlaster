@@ -1,8 +1,11 @@
-/* ZoomBlaster test simulator: a Commodore 1541 running its real DOS ROM.
+/* ZoomBlaster test simulator: a Commodore 1541 or 1571 running its
+ * real DOS ROM.
  *
  * Simulates the processor, both 6522 chips, the head stepper and a spinning
  * disk, closely enough for the original DOS and for uploaded fast-copy code.
  * Writing works byte by byte, which is enough for the DOS to format a disk.
+ * Of the 1571, only what it needs for GCR disks is there: both heads, 2 MHz and
+ * "byte ready" in port A. No MFM disks and no burst mode.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive1541.h"
 #include <stdio.h>
@@ -121,13 +124,20 @@ void drive1541_set_host_wires(drive1541 *d, uint8_t wires)
 static uint8_t drive_read(void *owner, uint16_t address)
 {
     drive1541 *d = owner;
+    if (d->is_1571 && address >= 0x8000) return d->rom[address & 0x7fff];
     if (address >= 0xc000) return d->rom[address & 0x3fff];
     if (address < 0x0800) return d->ram[address];
-    if ((address & 0xfc00) == 0x1800) return via_read(&d->serial_via, address & 15, 0xff, serial_pins_b(d));
+    if ((address & 0xfc00) == 0x1800) {
+        uint8_t pins_a = !d->is_1571 ? 0xff : (uint8_t)(0x7e | (d->byte_ready ? 0 : 0x80) | (d->half_track == 2 ? 0 : 1));
+        return via_read(&d->serial_via, address & 15, pins_a, serial_pins_b(d));
+    }
     if ((address & 0xfc00) == 0x1c00) {
         uint8_t pins_b = (uint8_t)((d->write_protected ? 0 : 0x10) | (d->in_sync ? 0 : 0x80));
+        if ((address & 15) == 1) d->byte_ready = false;
         return via_read(&d->disk_via, address & 15, d->data_latch, pins_b);
     }
+    if (d->is_1571 && (address & 0xe000) == 0x2000) { d->disk_chip_busy = !d->disk_chip_busy; return d->disk_chip_busy ? 0x81 : 0x90; }
+    if (d->is_1571 && (address & 0xc000) == 0x4000) return (address & 15) == 13 ? 0 : d->burst_chip[address & 15];
     return (uint8_t)(address >> 8);
 }
 
@@ -138,6 +148,7 @@ static void drive_write(void *owner, uint16_t address, uint8_t value)
     else if ((address & 0xfc00) == 0x1800) via_write(&d->serial_via, address & 15, value);
     else if ((address & 0xfc00) == 0x1c00) {
         int stepper;
+        if ((address & 15) == 1) d->byte_ready = false;
         via_write(&d->disk_via, address & 15, value);
         stepper = d->disk_via.port_b & d->disk_via.direction_b & 3;
         if (stepper != d->last_stepper) {
@@ -146,21 +157,24 @@ static void drive_write(void *owner, uint16_t address, uint8_t value)
             if (move == 3 && d->half_track > 2) d->half_track--;
             d->last_stepper = stepper;
         }
-    }
+    } else if (d->is_1571 && (address & 0xc000) == 0x4000) d->burst_chip[address & 15] = value;
 }
 
 /* ---- disk ---- */
-static void spin(drive1541 *d, int cycles)
+static uint8_t port_a_outputs(const drive1541 *d) { return d->is_1571 ? d->serial_via.port_a & d->serial_via.direction_a : 0; }
+
+static void spin(drive1541 *d, int half_microseconds)
 {
+    int where = d->half_track + (port_a_outputs(d) & 0x04 ? 84 : 0);
     uint8_t motor_on = d->disk_via.port_b & 0x04, byte;
-    uint8_t *track = d->track_data[d->half_track];
-    size_t length = d->track_length[d->half_track];
+    uint8_t *track = d->track_data[where];
+    size_t length = d->track_length[where];
     bool writing = (d->disk_via.control_peripheral & 0xe0) == 0xc0;
     if (!motor_on) return;
-    d->byte_countdown -= cycles;
+    d->byte_countdown -= half_microseconds;
     while (d->byte_countdown <= 0) {
         int zone = d->disk_via.port_b >> 5 & 3;
-        d->byte_countdown += 32 - 2 * zone;
+        d->byte_countdown += 64 - 4 * zone;
         if (track) {
             d->head_position = (d->head_position + 1) % length;
             if (writing) { track[d->head_position] = d->disk_via.port_a & d->disk_via.direction_a; d->bytes_written++; }
@@ -172,7 +186,15 @@ static void spin(drive1541 *d, int cycles)
         d->previous_byte = byte;
         if (!d->in_sync) {
             d->data_latch = byte;
-            if ((d->disk_via.control_peripheral & 0x0e) == 0x0e) { cpu6502_set_overflow(&d->cpu); via_raise(&d->disk_via, 0x02); }
+            d->byte_ready = true;
+            if ((d->disk_via.control_peripheral & 0x0e) == 0x0e) {
+                /* At 2 MHz a 1571 uses port A for this. ROM 310654-03 leaves the
+                 * signal on while it talks to the computer, and would take it for
+                 * "this computer knows burst mode". A real 1571 with that ROM
+                 * never did, in 350,000 bytes. */
+                if (!(port_a_outputs(d) & 0x20)) cpu6502_set_overflow(&d->cpu);
+                via_raise(&d->disk_via, 0x02);
+            }
         }
     }
 }
@@ -184,10 +206,16 @@ void drive1541_run_until(drive1541 *d, uint64_t cycle)
         if (d->held_in_reset) { d->cpu.cycles = cycle; return; }
         if (via_irq(&d->serial_via) || via_irq(&d->disk_via)) cpu6502_irq(&d->cpu);
         cpu6502_step(&d->cpu);
-        int elapsed = (int)(d->cpu.cycles - before);
+        int elapsed = (int)(d->cpu.cycles - before), half_microseconds = 2 * elapsed;
+        if (port_a_outputs(d) & 0x20) {                   /* 2 MHz: twice as much in the same time */
+            half_microseconds = elapsed;
+            d->half_cycle = (uint8_t)(d->half_cycle + (elapsed & 1));
+            d->cpu.cycles = before + (uint64_t)(elapsed / 2 + d->half_cycle / 2);
+            d->half_cycle &= 1;
+        }
         via_run(&d->serial_via, elapsed);
         via_run(&d->disk_via, elapsed);
-        spin(d, elapsed);
+        spin(d, half_microseconds);
     }
 }
 
@@ -198,7 +226,8 @@ bool drive1541_load_rom(drive1541 *d, const char *filename)
     if (!file) return false;
     got = fread(d->rom, 1, sizeof d->rom, file);
     fclose(file);
-    return got == sizeof d->rom;
+    d->is_1571 = got == sizeof d->rom;
+    return got == 16384 || d->is_1571;
 }
 
 void drive1541_power_on(drive1541 *d, int device_number)
@@ -206,7 +235,7 @@ void drive1541_power_on(drive1541 *d, int device_number)
     d->cpu.owner = d; d->cpu.read = drive_read; d->cpu.write = drive_write;
     d->device_number = device_number;
     d->half_track = 2 * 21;                              /* head left over track 21 */
-    d->byte_countdown = 26;
+    d->byte_countdown = 52;
     power_up_registers(d);
     cpu6502_reset(&d->cpu);
 }
@@ -226,12 +255,13 @@ static void put_gcr(uint8_t **out, const uint8_t *in, int groups)
 
 static void put_fill(uint8_t **out, uint8_t value, int count) { while (count--) *(*out)++ = value; }
 
-void drive1541_insert_disk(drive1541 *d, const uint8_t *image, const uint8_t *errors)
+void drive1541_insert_disk(drive1541 *d, const uint8_t *image, const uint8_t *errors, int sides)
 {
     static const size_t zone_length[4] = {6250, 6666, 7142, 7692};
     uint8_t id1 = image[0x16500 + 0xa2], id2 = image[0x16500 + 0xa3];
     int block = 0;
-    for (int track = 1; track <= 35; track++) {
+    for (int numbered = 1; numbered <= 35 * sides; numbered++) {
+        int track = (numbered - 1) % 35 + 1, where = track * 2 + (numbered > 35 ? 84 : 0);
         size_t length = zone_length[speed_zone(track)];
         int sectors = sectors_on_track(track), gap;
         uint8_t *buffer = malloc(length + 600), *out = buffer;
@@ -242,7 +272,7 @@ void drive1541_insert_disk(drive1541 *d, const uint8_t *image, const uint8_t *er
             const uint8_t *content = image + 256 * block;
             if (error == 3) no_sync_on_track = true;
             header[0] = error == 2 ? 0x00 : 0x08;                                   /* 20: header not found */
-            header[2] = (uint8_t)sector; header[3] = (uint8_t)track;
+            header[2] = (uint8_t)sector; header[3] = (uint8_t)numbered;
             header[4] = (uint8_t)(error == 11 ? id2 ^ 0x55 : id2); header[5] = id1; /* 29: wrong disk ID */
             header[1] = (uint8_t)(header[2] ^ header[3] ^ header[4] ^ header[5]);
             if (error == 9) header[1] ^= 0xff;                                      /* 27: header checksum */
@@ -256,9 +286,9 @@ void drive1541_insert_disk(drive1541 *d, const uint8_t *image, const uint8_t *er
         }
         put_fill(&out, 0x55, (int)(buffer + length - out));
         if (no_sync_on_track) memset(buffer, 0x55, length);                         /* 21: no sync */
-        free(d->track_data[track * 2]);
-        d->track_data[track * 2] = buffer;
-        d->track_length[track * 2] = length;
+        free(d->track_data[where]);
+        d->track_data[where] = buffer;
+        d->track_length[where] = length;
     }
 }
 
@@ -266,12 +296,13 @@ static const size_t zone_track_length[4] = {6250, 6666, 7142, 7692};
 
 void drive1541_insert_blank(drive1541 *d)
 {
-    for (int track = 1; track <= 41; track++) {
+    for (int i = 0; i < 82; i++) {
+        int track = i % 41 + 1, where = track * 2 + (i >= 41 ? 84 : 0);
         size_t length = zone_track_length[speed_zone(track)];
-        free(d->track_data[track * 2]);
-        d->track_data[track * 2] = malloc(length);
-        memset(d->track_data[track * 2], 0x55, length);
-        d->track_length[track * 2] = length;
+        free(d->track_data[where]);
+        d->track_data[where] = malloc(length);
+        memset(d->track_data[where], 0x55, length);
+        d->track_length[where] = length;
     }
 }
 
@@ -279,7 +310,7 @@ bool drive1541_save_raw(const drive1541 *d, const char *filename)
 {
     FILE *file = fopen(filename, "wb");
     bool good = file != NULL;
-    for (int i = 0; good && i < 84; i++) {
+    for (int i = 0; good && i < 168; i++) {
         uint32_t length = (uint32_t)d->track_length[i];
         good = fwrite(&length, 4, 1, file) == 1 && fwrite(d->track_data[i], 1, length, file) == length;
     }
@@ -291,7 +322,7 @@ bool drive1541_load_raw(drive1541 *d, const char *filename)
 {
     FILE *file = fopen(filename, "rb");
     bool good = file != NULL;
-    for (int i = 0; good && i < 84; i++) {
+    for (int i = 0; good && i < 168; i++) {
         uint32_t length = 0;
         good = fread(&length, 4, 1, file) == 1 && length < 20000;
         if (!good || !length) continue;

@@ -49,7 +49,7 @@ It has three programs:
 
 The numbers are entries in OpenCBM's own list of problems. They were still open in December 2026.
 
-OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for the 1571 and 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
+OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for writing files to a 1571 and for files in a 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
 
 ## All commands
 
@@ -90,7 +90,7 @@ Put `.\` in front of each command. Add `--device 9` and so on if your drive is n
 | `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
 | `drive detect`, `drive reset` | The same as with `image` | |
 
-**Which drives?** The 1541 and the SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1541-II, 1570, 1571, 1581, 2031, 2040, 3040 and 4040 should work, but nobody has tried them yet.
+**Which drives?** The 1541, 1541-II, 1571, 1581 and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, 2031, 2040, 3040 and 4040 should work, but nobody has tried them yet.
 
 ## What you need
 
@@ -269,7 +269,7 @@ The end of the file name tells ZoomBlaster what kind of disk it is.
 | `.d82` | SFD-1001, 8250 |
 | `.d67` | 2040, 3040 |
 
-The 1541 uses fast reading and writing, in both programs. The other drives use standard speed for now, which is slower.
+The 1541 uses fast reading and writing, in both programs. The 1571 uses it for whole disks and for reading files. A real 1571 reads both sides of a disk in 2:47, and writes and checks them in 5:47. At standard speed that takes 16 and 33 minutes. The other drives use standard speed for now, which is slower. A full 1581 disk takes about 35 minutes.
 
 ## Using an SFD-1001 or another IEEE-488 drive
 

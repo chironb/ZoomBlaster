@@ -7,12 +7,13 @@ The `file` and `drive` programs are expected in the same folder as `image`.
 
 The 1541 tests need the drive's original 16 KB DOS ROM, which is not included
 because it is Commodore's. Give its name with --rom or in ZB_SIM_ROM. Without
-it those tests are skipped and only the IEEE-488 drive tests run.
+it those tests are skipped and only the IEEE-488 drive tests run. The same goes
+for the 1571's 32 KB ROM, with --rom1571 or ZB_SIM_ROM1571.
 SPDX-License-Identifier: GPL-2.0-or-later"""
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--only", default="")
+parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--rom1571", default=os.environ.get("ZB_SIM_ROM1571")); parser.add_argument("--only", default="")
 options = parser.parse_args()
 program = os.path.abspath(options.program)
 file_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("image", "file"))
@@ -65,6 +66,46 @@ def check(run, condition, what):
 def perfect(run, expected):
     check(run, run.code == 0, "should succeed"); check(run, run.image() == expected, "the image should be identical")
 
+# ---- 1571, real DOS ROM ----
+def make_d71(name):
+    data = bytearray(generator.randbytes(349696)); start = d64_block(18, 0) * 256; second = 174848 + start
+    bam = bytearray(b"\x12\x01A\x80") + bytes(140) + b"TWO SIDES" + b"\xa0" * 9 + b"AB\xa02A" + b"\xa0" * 4 + bytes(85)
+    for t in range(1, 36):
+        n = d64_block(t + 1, 0) - d64_block(t, 0)
+        if t != 18: bam[4 * t:4 * t + 4] = bytes([n]) + ((1 << n) - 1).to_bytes(3, "little"); bam[0xdc + t] = n; data[second + 3 * t - 3:second + 3 * t] = ((1 << n) - 1).to_bytes(3, "little")
+        else: data[second + 51:second + 54] = bytes(3)
+    data[start:start + 256] = bam; data[start + 256:start + 512] = b"\0\xff" + bytes(254)
+    path = os.path.join(folder, name); open(path, "wb").write(data); return path, bytes(data)
+D71, d71 = make_d71("source.d71")
+T71, t71 = make_d71("target.d71")
+def sim71(**more): return dict(drive="1571", rom=options.rom1571, **more)
+def is_fast(r, limit): check(r, seconds_taken(r) < limit, "use fast transfer")
+
+@test("1571 detect", rom="1571")
+def _(n):
+    r = Run(n, ["detect"], **sim71()); check(r, r.code == 0 and "Device  8: 1571\n" in r.text and "uses both sides" in r.text, "find it")
+    r = Run(n, ["detect", "--device", "9"], **sim71()); check(r, r.code == 3 and "No drive answers as device 9" in r.text, "look only there")
+@test("1571 fast read, both sides", rom="1571")
+def _(n): r = Run(n, ["read"], "a.d71", **sim71(disk=D71)); perfect(r, d71); is_fast(r, 300)
+@test("1571 fast read, one side", rom="1571")
+def _(n): r = Run(n, ["read"], "a.d64", **sim71(disk=D71)); perfect(r, d71[:174848]); is_fast(r, 200)
+@test("1571 standard read", rom="1571")
+def _(n): perfect(Run(n, ["read", "--speed", "standard"], "a.d71", **sim71(disk=D71)), d71)
+@test("1571 fast write", rom="1571")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", T71], **sim71(disk=D71, save=disk)); wrote(r, 1366); is_fast(r, 500); on_disk(n, disk, t71, "d71", **sim71())
+@test("1571 write one side", rom="1571")
+def _(n): disk = saved(n); wrote(Run(n, ["write", "--force", G64], **sim71(disk=D71, save=disk)), 683); on_disk(n, disk, g64, **sim71())
+@test("1571 bad sectors on both sides", rom="1571")
+def _(n):
+    r = Run(n, ["read"], "a.d71", **sim71(disk=D71, errors="5:3:5,60:2:2")); bad = [d64_block(5, 3), 683 + d64_block(25, 2)]
+    check(r, r.code == 1 and r.image() == zeroed(d71, *bad) + error_map(1366, **{f"b{bad[0]}": 5, f"b{bad[1]}": 2}), "mark them")
+@test("1571 jam", rom="1571")
+def _(n): r = Run(n, ["read"], "a.d71", **sim71(disk=D71, freeze_ms=60000)); perfect(r, d71); check(r, "got stuck 1 time" in r.text, "carry on")
+@test("1571 format a new disk", rom="1571")
+def _(n):
+    disk = saved(n); formatted(Run(n, ["format", "--name", "both sides", "--force"], **sim71(blank=1, save=disk)), "BOTH SIDES", 1328)
+    r = Run(n, ["list"], tool=file_program, **sim71(disk=disk)); check(r, "1328 blocks free" in r.text, "see both sides right after it was switched on")
+
 # ---- 1541, real DOS ROM ----
 @test("1541 detect", rom=True)
 def _(n): r = Run(n, ["detect"]); check(r, r.code == 0 and "Device  8: 1541\n" in r.text and 'DOS: "CBM DOS V2.6 1541"' in r.text and "ROM: 325302-01 and 901229-05" in r.text and "One drive, uses one side" in r.text, "find it")
@@ -103,7 +144,7 @@ def _(n):
     r = Run(n, ["read", "--retries", "0"], "a.d64", disk=D64, errors="18:0:5")
     check(r, r.code == 1 and "1 bad sector " in r.text and r.image()[:174848] == zeroed(d64, d64_block(18, 0)), "read the rest")
 
-for label, when in (("early", 4000), ("in the middle", 60000), ("near the end", 150000)):
+for label, when in (("early", 4000), ("in the middle", 60000), ("near the end", 130000)):
     @test(f"1541 drive jams {label}, fast", rom=True)
     def _(n, when=when):
         r = Run(n, ["read"], "a.d64", disk=D64, freeze_ms=when); perfect(r, d64)
@@ -704,7 +745,8 @@ def _(n):
 
 def run_one(entry):
     name, rom, function = entry
-    if rom and not options.rom: return name, "skipped (no 1541 ROM)"
+    if rom == "1571" and not options.rom1571: return name, "skipped (no 1571 ROM)"
+    if rom is True and not options.rom: return name, "skipped (no 1541 ROM)"
     try: function(name); return name, None
     except (AssertionError, OSError, subprocess.TimeoutExpired) as problem: return name, f"FAILED: {problem}"
 

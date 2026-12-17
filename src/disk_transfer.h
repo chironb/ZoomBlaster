@@ -31,6 +31,7 @@ struct zb_disk_transfer {
     bool fast_running, channel_open;
     bool fast_now;                       /* single sectors: what is being used */
     int gap_ms;                          /* IEEE-488 drives: time between two sectors to aim for */
+    int fast_gap_ms;                     /* the same for fast transfer; 0: one turn later */
     int gaps_tried, best_gap_ms, best_average_ms;
 };
 

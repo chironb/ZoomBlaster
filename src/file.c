@@ -352,7 +352,7 @@ static int read_files(zb_adapter *adapter, const options *o)
         if (result == ZB_OK && entry->type == ZB_TYPE_REL && !add_header(entry, &data, &size)) result = ZB_OUT_OF_MEMORY;
         if (result == ZB_OK && !problem[0]) {
             if (save_file(path, data, size)) {
-                snprintf(text, sizeof text, "-> %.200s, %d block%s", path, blocks, plural(blocks));
+                snprintf(text, sizeof text, "-> %.200s, %d block%s", path, entry->type == ZB_TYPE_REL ? entry->blocks : blocks, plural(blocks));
                 if (entry->type == ZB_TYPE_REL) snprintf(text + strlen(text), sizeof text - strlen(text), ", records of %d bytes", entry->record_length);
                 show_result(&p, text); copied++; changed_names += changed;
             } else { snprintf(text, sizeof text, "could not be saved as %.200s", path); show_result(&p, text); failed++; }

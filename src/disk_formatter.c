@@ -95,6 +95,9 @@ zb_result zb_forget_unreadable_disk(zb_drive *drive)
     zb_result result;
     if (drive->family == ZB_FAMILY_1541 || drive->family == ZB_FAMILY_157X)
         return zb_drive_write_memory(drive, 0x00ff, &forget, 1);    /* "no usable disk in drive 0" */
+    /* A 1581 formats any disk without this. Starting afresh would make it look
+     * for a program on the unreadable disk first, which can take very long. */
+    if (drive->family == ZB_FAMILY_1581) return ZB_OK;
     /* The other drives were not studied for this, so let them start afresh. */
     result = zb_drive_command(drive, "UJ", -1);
     if (result != ZB_OK) return result;

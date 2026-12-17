@@ -406,10 +406,12 @@ static void scene(void)
     static uint8_t errors[8192];
     int device = atoi(setting("ZB_SIM_DEVICE", "8")), track, sector, code, used;
     size_t size = 174848;
+    int sides = 1;
     memset(errors, 1, sizeof errors);
     freeze_at = setting_ms("ZB_SIM_FREEZE_MS"); dead_at = setting_ms("ZB_SIM_DEAD_MS");
     cancel_at = setting_ms("ZB_SIM_CANCEL_MS"); unplug_at = setting_ms("ZB_SIM_UNPLUG_MS");
     if (!strcmp(kind, "1541")) drive_kind = DRIVE_1541;
+    else if (!strcmp(kind, "1571")) { drive_kind = DRIVE_1541; sides = 2; size *= 2; }
     else if (!strcmp(kind, "none")) drive_kind = DRIVE_NONE;
     else {
         drive_kind = DRIVE_IEEE;
@@ -432,16 +434,16 @@ static void scene(void)
     for (const char *p = setting("ZB_SIM_ERRORS", ""); sscanf(p, "%d:%d:%d%n", &track, &sector, &code, &used) == 3; ) {
         int block = sector;
         for (int t = 1; t < track; t++)
-            block += drive_kind == DRIVE_1541 ? (t < 18 ? 21 : t < 25 ? 19 : t < 31 ? 18 : 17)
+            block += drive_kind == DRIVE_1541 ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
                    : ((t - 1) % 77 < 39 ? 29 : (t - 1) % 77 < 53 ? 27 : (t - 1) % 77 < 64 ? 25 : 23);
         errors[block] = (uint8_t)code;
         p += used; if (*p == ',') p++;
     }
     if (drive_kind == DRIVE_1541) {
-        if (!drive1541_load_rom(&simulated_1541, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 16 KB 1541 DOS ROM file");
+        if (!drive1541_load_rom(&simulated_1541, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 1541 (16 KB) or 1571 (32 KB) DOS ROM file");
         drive1541_power_on(&simulated_1541, device);
         if (disk && strstr(disk, ".raw")) { if (!drive1541_load_raw(&simulated_1541, disk)) fail("cannot read the raw disk"); }
-        else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors);
+        else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors, sides);
         else if (getenv("ZB_SIM_BLANK")) drive1541_insert_blank(&simulated_1541);
         simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
     } else if (drive_kind == DRIVE_IEEE) {
