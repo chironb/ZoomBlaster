@@ -32,11 +32,11 @@ These times were measured with real drives, for a **whole disk**:
 |---|---|---|---|
 | Reading and writing whole disks | yes | yes | yes |
 | Reading files | yes | yes | yes |
-| Writing files | yes | not yet | not yet |
+| Writing files | yes | yes | yes |
 
 It works with JiffyDOS in the drive too: the 1581 was measured with it. Drives with an IEEE-488 connector, such as the SFD-1001, do not need this. ZoomBlaster finds the best order to read their sectors by itself.
 
-The programs for the 1541 and 1571 come from OpenCBM. The one for the 1581 is new. See [CREDITS.md](CREDITS.md).
+Most of these programs come from OpenCBM. The one for whole 1581 disks is new. See [CREDITS.md](CREDITS.md).
 
 ## What ZoomBlaster does that OpenCBM does not
 
@@ -75,7 +75,7 @@ The programs for the 1541 and 1571 come from OpenCBM. The one for the 1581 is ne
 
 The numbers are entries in OpenCBM's own list of problems. They were still open in December 2026.
 
-OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, it has fast transfer for writing files to a 1571 or 1581, and it works with tape drives. If you need those, use OpenCBM. You can have both.
+OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and parallel cables, and it works with tape drives. If you need those, use OpenCBM. You can have both.
 
 ## All commands
 

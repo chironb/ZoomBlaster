@@ -374,16 +374,19 @@ static bool has_1571_routines(zb_drive *drive)
     return true;
 }
 
+bool zb_has_fast_1571(zb_disk_transfer *r)
+{
+    bool first_look = !r->drive->fast_programs_fit;
+    if (r->drive->sides != 2) return false;
+    if (has_1571_routines(r->drive)) return true;
+    if (first_look) notice(r, "Fast transfer does not fit this drive's ROM. Using standard speed, which takes much longer.");
+    return false;
+}
+
 static bool can_be_fast(zb_disk_transfer *r)
 {
     if (!r->allow_fast || r->drive->adapter->is_ieee488) return false;
-    if (r->drive->family == ZB_FAMILY_157X) {
-        bool first_look = !r->drive->fast_programs_fit;
-        if (r->drive->sides != 2) return false;
-        if (has_1571_routines(r->drive)) return true;
-        if (first_look) notice(r, "Fast transfer does not fit this drive's ROM. Using standard speed, which takes much longer.");
-        return false;
-    }
+    if (r->drive->family == ZB_FAMILY_157X) return zb_has_fast_1571(r);
     if (r->drive->family == ZB_FAMILY_1581) return true;
     return r->drive->family == ZB_FAMILY_1541 && !strcmp(r->format->extension, "d64");
 }

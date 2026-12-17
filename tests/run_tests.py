@@ -457,13 +457,16 @@ PC = os.path.join(folder, "pc"); os.mkdir(PC)
 CONTENT = {"big game.prg": b"\x01\x08" + generator.randbytes(60 * 254 - 2), "notes.seq": generator.randbytes(1000), "tiny.prg": b"x", "empty.usr": b"", "a_b.prg": b"\x3f\x7f\xbf\xff" * 1250}
 for key, value in CONTENT.items(): open(os.path.join(PC, key), "wb").write(value)
 SFD = dict(drive="sfd1001", device=11); BOTH = ((SFD, ["--device", "11"], "d82"), ({}, [], "raw"))
+def drive_for(kind):
+    """How to simulate it, how to address it, and the end of its disk's file name."""
+    return BOTH[0] if kind == "sfd" else (sim71(), [], "raw") if kind == "1571" else (sim81(), [], "d81") if kind == "1581" else BOTH[1]
 made = {}; making = threading.Lock()
 def File(n, arguments, **settings): return Run(n, arguments, tool=file_program, **{"cwd": PC, **settings})
 def prepared(kind, filled):
     """A formatted disk, with the test files on it if wanted."""
     with making:
         if (kind, filled) not in made:
-            drive, device, end = BOTH[0] if kind == "sfd" else BOTH[1]
+            drive, device, end = drive_for(kind)
             path = os.path.join(folder, f"prepared_{kind}_{filled}.{end}")
             if filled:
                 source = made.get((kind, False)) or prepared_now(kind)
@@ -472,7 +475,7 @@ def prepared(kind, filled):
             made[kind, filled] = path
         return made[kind, filled]
 def prepared_now(kind):
-    drive, device, end = BOTH[0] if kind == "sfd" else BOTH[1]
+    drive, device, end = drive_for(kind)
     path = os.path.join(folder, f"prepared_{kind}_empty.{end}")
     r = Run("prepare", ["format", *device, "--name", "test disk", "--id", "AB", "--force"], blank=1, save=path, **drive); check(r, r.code == 0, "prepare")
     made[kind, False] = path; return path
@@ -482,7 +485,7 @@ def both(name):
         tests.append(("file SFD: " + name, False, functools.partial(function, "sfd", SFD, ["--device", "11"])))
         tests.append(("file 1541: " + name, True, functools.partial(function, "1541", {}, [])))
     return add
-def after(n, kind): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + (".d82" if kind == "sfd" else ".raw"))
+def after(n, kind): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + "." + drive_for(kind)[2])
 def intact(n, kind, drive, device, disk, names=CONTENT):
     """Reads everything back; nothing may be missing, changed or extra."""
     out = tempfile.mkdtemp(dir=folder)
@@ -572,6 +575,47 @@ def _(n):
     path = os.path.join(folder, "filler.prg"); data = generator.randbytes(664 * 254); open(path, "wb").write(data); disk = after(n, "1541")
     r = File(n, ["write", path], disk=prepared("1541", False), save=disk); check(r, r.code == 0 and "matches" in r.text, "every last block")
     r = File(n, ["list"], disk=disk); check(r, "0 blocks free" in r.text, "full")
+# Fast writing on the 1571 and 1581: both use programs of their own.
+def both_new(name):
+    def add(function):
+        for kind in ("1571", "1581"): tests.append((f"file {kind}: {name}", kind, functools.partial(function, kind, *drive_for(kind)[:2])))
+    return add
+def log_option(n): return ["--log", after(n, "1541") + ".log"]
+def wrote_fast(r, n): check(r, "fast write 255" in open(log_option(n)[1]).read(), "use the fast way")
+FREE = {"1571": 1328, "1581": 3160}
+@both_new("write and read")
+def _(kind, drive, device, n):
+    disk = after(n, kind); r = File(n, ["write", *device, *log_option(n), *CONTENT], disk=prepared(kind, False), save=disk, **drive)
+    check(r, r.code == 0 and "5 files on the disk match" in r.text and "0 drive resets" in r.text, "match"); wrote_fast(r, n); intact(n, kind, drive, device, disk)
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, f"{FREE[kind] - 86} blocks free" in r.text, "free space")
+@both_new("jam while writing")
+def _(kind, drive, device, n):
+    disk = after(n, kind)
+    for when in (6000, 9000, 14000):
+        r = File(n, ["write", *device, *CONTENT], disk=prepared(kind, False), save=disk, freeze_ms=when, **drive)
+        check(r, r.code == 0 and "Resetting" in r.text and "5 files on the disk match" in r.text, f"recover from a jam at {when}"); intact(n, kind, drive, device, disk)
+@both_new("Ctrl+C while writing")
+def _(kind, drive, device, n):
+    disk = after(n, kind); r = File(n, ["write", *device, *CONTENT], disk=prepared(kind, False), save=disk, cancel_ms=6000, **drive)
+    check(r, r.code == 4 and "removed from the disk" in r.text and "0 drive resets" in r.text, "stop cleanly")
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, "0 files" in r.text and f"{FREE[kind]} blocks free" in r.text, "nothing left behind")
+@both_new("fill the disk")
+def _(kind, drive, device, n):
+    path = os.path.join(folder, f"filler{kind}.prg"); open(path, "wb").write(generator.randbytes(FREE[kind] * 254)); disk = after(n, kind)
+    r = File(n, ["write", *device, *log_option(n), path], disk=prepared(kind, False), save=disk, **drive); check(r, r.code == 0 and "matches" in r.text and "0 drive resets" in r.text, "every last block"); wrote_fast(r, n)
+    r = File(n, ["list", *device], disk=disk, **drive); check(r, "0 blocks free" in r.text, "full")
+@both_new("sizes around a full block")
+def _(kind, drive, device, n):
+    sizes = {f"s{k}.prg": generator.randbytes(k) for k in (1, 2, 253, 254, 255, 508, 509)}; paths = []
+    for name, data in sizes.items(): paths.append(os.path.join(folder, kind + name)); open(paths[-1], "wb").write(data)
+    disk = after(n, kind); out = tempfile.mkdtemp(dir=folder); r = File(n, ["write", *device, *paths], disk=prepared(kind, False), save=disk, **drive); check(r, r.code == 0 and "7 files on the disk match" in r.text, "match")
+    r = File(n, ["read", *device, "*", "--to", out], disk=disk, **drive)
+    check(r, {f.lower()[4:]: open(os.path.join(out, f), "rb").read() for f in os.listdir(out)} == sizes, "exactly as long as they were")
+@both_new("REL file")
+def _(kind, drive, device, n):
+    path = os.path.join(folder, f"cards{kind}.rel"); cards = b"".join(f"CARD {i:03d}".encode().ljust(99) + b"\r" for i in range(1, 301)); open(path, "wb").write(cards)
+    r = File(n, ["write", "--record-length", "100", path, *device, *log_option(n)], disk=prepared(kind, False), save=after(n, kind), **drive); check(r, r.code == 0 and "matches" in r.text, "match"); wrote_fast(r, n)
+
 def altered(n, change):
     """The SFD disk with one byte or more changed in the directory."""
     data = bytearray(open(prepared("sfd", True), "rb").read()); start = sum(29 for _ in range(1, 39)) * 256 + 256

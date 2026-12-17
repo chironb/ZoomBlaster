@@ -26,6 +26,7 @@ typedef struct zb_drive {
     unsigned rom_signature;
     char greeting[40];             /* how its DOS introduces itself, "" if not known */
     char controller_rom[96];       /* version of the second processor's ROM, "" if not known */
+    int file_programs_fit;         /* 1571 and 1581, writing files: the same */
     int fast_programs_fit;         /* 1571: 1 yes, -1 no, 0 not looked at yet */
     char status_text[64];          /* what the drive said last */
 } zb_drive;

@@ -121,17 +121,27 @@ static int fast_block_done(zb_adapter *adapter)
     return result < 0 ? result : 1;
 }
 
-/* A small program in the 1541 takes the bytes quickly and hands them to the
+/* A small program in the drive takes the bytes quickly and hands them to the
  * DOS, which has already opened the file. The programs are OpenCBM's: by Joe
  * Forster/STA, and by Michael Klein for moving the bytes. */
+static zb_result start_fast_program(zb_drive *drive)
+{
+#define PROGRAM(name) drivecode_##name, sizeof drivecode_##name
+    static const struct { const uint8_t *writer; size_t writer_size; const uint8_t *mover; size_t mover_size; } programs[3] = {
+        { PROGRAM(filewrite1541), PROGRAM(s1w) }, { PROGRAM(filewrite1571), PROGRAM(s1w) }, { PROGRAM(filewrite1581), PROGRAM(s1w_1581) } };
+#undef PROGRAM
+    int which = drive->family == ZB_FAMILY_1581 ? 2 : drive->family == ZB_FAMILY_157X;
+    zb_result result = zb_drive_write_memory(drive, 0x0500, programs[which].writer, (int)programs[which].writer_size);
+    if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x0680, programs[which].mover, (int)programs[which].mover_size);
+    return result == ZB_OK ? zb_drive_command(drive, "U4:", -1) : result;
+}
+
 static zb_result send_fast(const sending *s)
 {
     zb_drive *drive = s->drive;
-    zb_result result = zb_drive_write_memory(drive, 0x0500, drivecode_filewrite1541, sizeof drivecode_filewrite1541);
+    zb_result result = start_fast_program(drive);
     int answer;
     bool last = false;
-    if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x0680, drivecode_s1w, sizeof drivecode_s1w);
-    if (result == ZB_OK) result = zb_drive_command(drive, "U4:", -1);
     if (result != ZB_OK) return result;
     answer = zb_bus_wait(drive->adapter, ZB_WIRE_DATA, true, ZB_PATIENCE_SHORT_MS);
     for (size_t at = 0; answer >= 0 && !last; at += BLOCK) {
@@ -169,7 +179,8 @@ static zb_result write_once(zb_disk_transfer *t, sending *s, bool fast, bool *ma
     if (fast) {
         /* With any other channel number inside the DOS, the fast writer would
          * write over something else, such as the directory. So make sure. */
-        int inside = zb_drive_read_memory_byte(t->drive, 0x022b + FAST_CHANNEL);
+        int table = t->drive->family == ZB_FAMILY_1581 ? 0x00a8 : 0x022b;
+        int inside = zb_drive_read_memory_byte(t->drive, table + FAST_CHANNEL);
         if (inside < 0) return (zb_result)inside;
         if ((inside & 0x0f) != FAST_CHANNEL) { zb_log("the DOS uses channel %02x; writing at standard speed", inside); fast = false; }
     }
@@ -268,10 +279,47 @@ static zb_result write_relative_once(zb_disk_transfer *t, const sending *whole, 
 static bool is_jam(zb_result result)
 { return result == ZB_TIMEOUT || result == ZB_STALLED || result == ZB_USB_ERROR || result == ZB_DRIVE_SILENT; }
 
+/* The fast writers for the 1571 and 1581 use routines inside the drive's ROM.
+ * They are in the same places in 310654-03, 310654-05 and 318047-01 (1571), and
+ * in 318045-02 and JiffyDOS 6.01 (1581). Look before using them. */
+static bool has_file_routines(zb_drive *drive)
+{
+    static const struct { uint16_t address; uint8_t bytes[8]; } routines[] = {           /* none may cross a page */
+        { 0xc194, { 0xa9, 0x00, 0x8d, 0xf9, 0x02, 0xad, 0x6c, 0x02 } },    /* end a command */
+        { 0xd599, { 0x20, 0xa6, 0xd5, 0xb0, 0xfb, 0x48, 0xa9, 0x00 } },    /* wait for a job */
+        { 0xd5f8, { 0xa9, 0x00, 0x8d, 0x99, 0x02, 0x8d, 0x9a, 0x02 } },    /* try beside the track */
+        { 0xdb23, { 0x20, 0xa5, 0xdb, 0x20, 0xf4, 0xee, 0x4c, 0x27 } },    /* close the file */
+        { 0xdf93, { 0xa6, 0x82, 0xb5, 0xa7, 0x10, 0x02, 0xb5, 0xae } },    /* which buffer */
+        { 0xe60a, { 0x4c, 0xb9, 0xa9, 0x8a, 0x0a, 0xaa, 0xb5, 0x06 } },    /* report an error */
+        { 0xf11e, { 0x20, 0x3e, 0xde, 0xa9, 0x03, 0x85, 0x6f, 0xa9 } },    /* find a free sector */
+        { 0x99bf, { 0x20, 0x72, 0x9a, 0x20, 0x15, 0xb5, 0x4c, 0x9e } },    /* 1581: close the file */
+        { 0x9f11, { 0xa6, 0x50, 0xb5, 0xd1, 0x10, 0x02, 0xb5, 0xd8 } },    /* which buffer */
+        { 0xb668, { 0x20, 0x7c, 0x9d, 0xa9, 0x03, 0x85, 0x40, 0xa9 } },    /* find a free sector */
+    };
+    bool is_1581 = drive->family == ZB_FAMILY_1581;
+    uint8_t found[8];
+    for (size_t i = is_1581 ? 7 : 0; i < (is_1581 ? sizeof routines / sizeof routines[0] : 7); i++) {
+        if (zb_drive_read_memory(drive, routines[i].address, found, 8) == ZB_OK && !memcmp(found, routines[i].bytes, 8)) continue;
+        zb_log("the ROM is different at %04x, so no fast file writing", routines[i].address);
+        return false;
+    }
+    return true;
+}
+
+static bool can_write_fast(zb_disk_transfer *t)
+{
+    zb_drive *drive = t->drive;
+    if (!t->allow_fast || drive->adapter->is_ieee488) return false;
+    if (drive->family == ZB_FAMILY_1541) return true;
+    if (drive->family != ZB_FAMILY_1581 && (drive->family != ZB_FAMILY_157X || !zb_has_fast_1571(t))) return false;
+    if (!drive->file_programs_fit) drive->file_programs_fit = has_file_routines(drive) ? 1 : -1;
+    return drive->file_programs_fit > 0;
+}
+
 zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_counter on_block, void *context)
 {
     sending s = { t->drive, 0, file, on_block, context };
-    bool fast = t->allow_fast && t->drive->family == ZB_FAMILY_1541 && !t->drive->adapter->is_ieee488, made = false;
+    bool fast = can_write_fast(t), made = false;
     char reason[sizeof t->drive->status_text];
     zb_result result = ZB_OK;
     /* Cutting off the drive in the middle would leave half a file, so Ctrl+C

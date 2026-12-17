@@ -48,6 +48,8 @@ zb_result zb_write_disk(zb_disk_transfer *transfer);
  * A sector is read only once; after ZB_OK its code tells if it is good, and it
  * is in `data`. If starting or asking fails, the rest must not be used except
  * zb_end_sectors, which always has to be called. */
+/* If the fast programs for the 1571 fit this drive. Tells the user once if not. */
+bool zb_has_fast_1571(zb_disk_transfer *t);
 zb_result zb_start_sectors(zb_disk_transfer *transfer);
 zb_result zb_need_sector(zb_disk_transfer *transfer, int track, int sector);
 zb_result zb_end_sectors(zb_disk_transfer *transfer, zb_result result);
