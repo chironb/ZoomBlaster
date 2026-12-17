@@ -12,7 +12,31 @@ It has three programs:
 
 `image` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
-> **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested thoroughly with simulated drives, but it is new to real ones. Keep your usual tools, and check important copies.
+> **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested with simulated drives and with real ones, but not yet by many people. Keep your usual tools, and check important copies.
+
+## Fast with all the common serial drives
+
+Commodore's serial drives (the ones for the C64 and C128) are slow. ZoomBlaster puts a small program into the drive that is much faster. You do not have to choose anything: it uses the fast way when the drive can do it, and the normal way when not.
+
+These times were measured with real drives, for a **whole disk**:
+
+| Drive | Reading, normal speed | Reading with ZoomBlaster | Writing and checking |
+|---|---|---|---|
+| 1541-II | 8:09 * | **2:47** | 5:36 |
+| 1571, both sides | 16:06 | **2:47** | 5:47 |
+| 1581 | 35:13 | **5:23** | 12:34 |
+
+\* Measured with a simulated drive.
+
+| What is fast | 1541, 1541-II | 1571 | 1581 |
+|---|---|---|---|
+| Reading and writing whole disks | yes | yes | yes |
+| Reading files | yes | yes | yes |
+| Writing files | yes | not yet | not yet |
+
+It works with JiffyDOS in the drive too: the 1581 was measured with it. Drives with an IEEE-488 connector, such as the SFD-1001, do not need this. ZoomBlaster finds the best order to read their sectors by itself.
+
+The programs for the 1541 and 1571 come from OpenCBM. The one for the 1581 is new. See [CREDITS.md](CREDITS.md).
 
 ## What ZoomBlaster does that OpenCBM does not
 
@@ -21,6 +45,7 @@ It has three programs:
 | | What | In ZoomBlaster | In OpenCBM |
 |---|---|---|---|
 | **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
+| **New** | Fast copying of whole 1581 disks | Works, and reads a disk in 5 and a half minutes | Reported as not working ([#89](https://github.com/OpenCBM/OpenCBM/issues/89)) |
 | **New** | REL files | Reads and writes them, with their record length and index | Does not know them |
 | **New** | When a drive stops answering | Resets it and carries on at the same sector | Start again yourself |
 | **New** | A stuck ZoomFloppy | `reset` frees it | Unplug it and plug it back in |
@@ -270,7 +295,7 @@ The end of the file name tells ZoomBlaster what kind of disk it is.
 | `.d82` | SFD-1001, 8250 |
 | `.d67` | 2040, 3040 |
 
-The 1541 uses fast reading and writing, in both programs. The 1571 uses it for whole disks and for reading files. A real 1571 reads both sides of a disk in 2:47, and writes and checks them in 5:47. At standard speed that takes 16 and 33 minutes. The 1581 uses it for whole disks and for reading files. A real 1581 reads a full disk in 5:23, and writes and checks one in 12:34. At standard speed, reading alone takes 35 minutes. The other drives use standard speed for now, which is slower.
+How fast each drive is, is in [Fast with all the common serial drives](#fast-with-all-the-common-serial-drives).
 
 ## Using an SFD-1001 or another IEEE-488 drive
 
