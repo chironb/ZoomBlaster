@@ -80,6 +80,17 @@ static zb_result identify(zb_adapter *adapter, zb_drive *drive)
  * --device. */
 enum { FIRST_USUAL_DEVICE = 8, LAST_USUAL_DEVICE = 15 };
 
+/* The MSD's IEEE-488 port and the ZoomFloppy are too quick for each other:
+ * now and then the MSD sends one byte and then decides nobody is listening.
+ * Until there is a way around that, say so and point to the serial port. */
+static void warn_about_bus(const zb_drive *drive)
+{
+    if (!drive->is_msd || !drive->adapter->is_ieee488) return;
+    fprintf(stderr, "Warning: the %s does not work reliably on its IEEE-488 port with ZoomBlaster yet.\n"
+                    "It often stops answering, and ZoomBlaster has to reset it, which is slow.\n"
+                    "For now, connect it with a serial (IEC) cable instead.\n", drive->model);
+}
+
 static int detect(zb_adapter *adapter, const common_options *o)
 {
     int found = 0, first = o->device_given ? o->device : FIRST_USUAL_DEVICE, last = o->device_given ? o->device : LAST_USUAL_DEVICE;
@@ -95,6 +106,7 @@ static int detect(zb_adapter *adapter, const common_options *o)
             putchar('\n');
             fflush(stdout);
             if (result == ZB_OK) result = zb_show_details(&drive, "           ");
+            if (result == ZB_OK) warn_about_bus(&drive);
         }
         if (result == ZB_CANCELLED || result == ZB_GONE) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_GONE ? EXIT_FAILED : EXIT_CANCELLED; }
         if (adapter->needs_recovery && zb_adapter_recover(adapter, "a drive did not answer") != ZB_OK) return EXIT_FAILED;
@@ -180,6 +192,7 @@ int zb_connect(zb_adapter *adapter, const common_options *o, zb_drive *drive)
     if (result == ZB_OK && drive->family == ZB_FAMILY_157X && drive->sides == 2) result = zb_drive_command(drive, "U0>M1", -1);
     if (result != ZB_OK) { fprintf(stderr, "Stopped: %s.\n", zb_result_text(result)); return result == ZB_CANCELLED ? EXIT_CANCELLED : EXIT_FAILED; }
     if (o->unit && drive->units == 1) { fprintf(stderr, "Device %d is a %s. It has only one drive, number 0, so leave out --drive 1.\n", device, drive->model); return EXIT_USAGE; }
+    warn_about_bus(drive);
     return -1;
 }
 
