@@ -1,0 +1,88 @@
+; ZoomBlaster: writes a file for the PC with an MSD SD-1 or SD-2, quickly.
+; The PC opens the file as usual, on channel 1, then starts this with M-E at
+; $4D6C. It sends the file in blocks: a count byte (255: 254 bytes and more
+; to come; otherwise the size of the last block), then the bytes. After each
+; block both sides make sure the other is still there, as with OpenCBM's
+; s1w.a65 by Michael Klein, and the PC closes the file as usual at the end.
+; Each byte goes to the DOS exactly as when it comes the normal way: the same
+; ROM routines that the MSD uses for listening (find the channel, then put
+; the byte in), so the DOS does all the work on the disk.
+
+	.setcpu "65C02"
+	*=$4d6c
+
+GET	= $4d00		; s1-msd.a65
+READY	= $4d06
+DONE	= $4d0b
+FIND	= $d1c1		; find the channel for writing; carry set if none
+PUT	= $d075		; hand the byte in $5a to the open file
+SECONDARY = $58		; channel, as the PC addressed it
+ADDRESSED = $59		; the byte the PC sent for it ($60 + channel)
+DATA	= $5a
+LAST_BYTE = $b1		; 0 once the PC marks the last byte; never here
+COUNT	= $4df2
+LEFT	= $4df3
+STAGE	= $4df4		; for finding out where it stops, if it ever does:
+BLOCKS	= $4df5		; the PC reads these the next time it starts this
+FLAGS	= $4df6		; processor flags as PUT gave them back
+
+	cli		; the DOS writes the disk in its interrupt
+	lda #0
+	sta STAGE
+	sta BLOCKS
+	sta FLAGS
+	lda #1
+	sta SECONDARY
+	lda #$61
+	sta ADDRESSED
+	jsr FIND
+	bcs quit	; not open for writing: the PC waits in vain and gives up
+	lda #$80
+	sta LAST_BYTE
+	jsr READY
+
+block	lda #1
+	sta STAGE
+	jsr GET
+	sta COUNT
+	cmp #$ff
+	bne some
+	lda #254
+some	sta LEFT
+byte	lda #2
+	sta STAGE
+	jsr GET
+	sta DATA
+	jsr FIND
+	bcs quit
+	cli		; as the ROM's own listening loop does before each byte:
+			; some of the DOS turns interrupts off and leaves them so,
+			; and then it would wait forever for the disk
+	lda #3
+	sta STAGE
+	jsr PUT		; on an error, such as a full disk, the DOS goes back
+			; to waiting and lets go of both wires: the PC sees that
+	php
+	pla
+	sta FLAGS
+	lda #4
+	sta STAGE
+	dec LEFT
+	bne byte
+	inc BLOCKS
+	lda #5
+	sta STAGE
+
+	; The block is with the DOS. Tell the PC, as s1w.a65's noerr does
+	rmb4 $02	; clock pulled
+	smb5 $02	; data released
+	bbs4 $00,*	; the PC pulls data
+	smb4 $02	; clock released
+	rmb5 $02	; data pulled
+	bbs5 $00,*	; the PC pulls clock
+	lda COUNT
+	cmp #$ff
+	beq block
+
+quit	jsr DONE	; both released; the PC closes the file
+	rts

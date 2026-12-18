@@ -25,18 +25,19 @@ These times were measured with real drives, for a **whole disk**:
 | 1541-II | 8:09 * | **2:47** | 5:36 |
 | 1571, both sides | 16:06 | **2:47** | 5:47 |
 | 1581 | 35:13 | **5:23** | 12:34 |
+| MSD SD-2 | 8:04 | **2:22** | 7:21 |
 
 \* Measured with a simulated drive.
 
-| What is fast | 1541, 1541-II | 1571 | 1581 |
-|---|---|---|---|
-| Reading and writing whole disks | yes | yes | yes |
-| Reading files | yes | yes | yes |
-| Writing files | yes | yes | yes |
+| What is fast | 1541, 1541-II | 1571 | 1581 | MSD SD-1, SD-2 |
+|---|---|---|---|---|
+| Reading and writing whole disks | yes | yes | yes | yes |
+| Reading files | yes | yes | yes | yes |
+| Writing files | yes | yes | yes | not yet: normal speed |
 
 It works with JiffyDOS in the drive too: the 1581 was measured with it. Drives with an IEEE-488 connector, such as the SFD-1001, do not need this. ZoomBlaster finds the best order to read their sectors by itself.
 
-Most of these programs come from OpenCBM. The one for whole 1581 disks is new. See [CREDITS.md](CREDITS.md).
+Most of these programs come from OpenCBM. The ones for whole 1581 disks and for the MSD are new. See [CREDITS.md](CREDITS.md).
 
 ## What ZoomBlaster does that OpenCBM does not
 
@@ -119,7 +120,7 @@ Add `--help` to see all options, for example `.\image --help`. `/?` works too.
 | `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
 | `drive detect`, `drive reset` | The same as with `image` | |
 
-**Which drives?** The 1541, 1541-II, 1571, 1581 and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, 2031, 2040, 3040 and 4040 should work, but nobody has tried them yet.
+**Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives) and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, MSD SD-1, 2031, 2040, 3040 and 4040 should work, but nobody has tried them yet.
 
 ## What you need
 

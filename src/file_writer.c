@@ -131,7 +131,19 @@ static zb_result start_fast_program(zb_drive *drive)
         { PROGRAM(filewrite1541), PROGRAM(s1w) }, { PROGRAM(filewrite1571), PROGRAM(s1w) }, { PROGRAM(filewrite1581), PROGRAM(s1w_1581) } };
 #undef PROGRAM
     int which = drive->family == ZB_FAMILY_1581 ? 2 : drive->family == ZB_FAMILY_157X;
-    zb_result result = zb_drive_write_memory(drive, 0x0500, programs[which].writer, (int)programs[which].writer_size);
+    zb_result result;
+    if (drive->is_msd) {
+        /* Our own, for the MSD: in its free memory, started with M-E */
+        static const uint8_t start[5] = { 'M', '-', 'E', 0x6c, 0x4d };
+        uint8_t left[3];
+        /* Where the program was when it last stopped, for finding out why */
+        if (zb_drive_read_memory(drive, 0x4df4, left, 3) == ZB_OK)
+            zb_log("MSD writer left: stage %d, after %d blocks, flags %02x", left[0], left[1], left[2]);
+        result = zb_drive_write_memory(drive, 0x4d00, drivecode_s1_msd, (int)sizeof drivecode_s1_msd);
+        if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x4d6c, drivecode_filewritemsd, (int)sizeof drivecode_filewritemsd);
+        return result == ZB_OK ? zb_drive_command(drive, (const char *)start, 5) : result;
+    }
+    result = zb_drive_write_memory(drive, 0x0500, programs[which].writer, (int)programs[which].writer_size);
     if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x0680, programs[which].mover, (int)programs[which].mover_size);
     return result == ZB_OK ? zb_drive_command(drive, "U4:", -1) : result;
 }
@@ -176,7 +188,7 @@ static zb_result write_once(zb_disk_transfer *t, sending *s, bool fast, bool *ma
     if (status < 0) return (zb_result)status;
     if (status >= 20) { zb_log("open: %s", t->drive->status_text); return ZB_DRIVE_ERROR; }
     *made = true;
-    if (fast) {
+    if (fast && !t->drive->is_msd) {     /* the MSD's program finds the channel itself */
         /* With any other channel number inside the DOS, the fast writer would
          * write over something else, such as the directory. So make sure. */
         int table = t->drive->family == ZB_FAMILY_1581 ? 0x00a8 : 0x022b;
@@ -311,6 +323,11 @@ static bool can_write_fast(zb_disk_transfer *t)
     zb_drive *drive = t->drive;
     if (!t->allow_fast || drive->adapter->is_ieee488) return false;
     if (drive->family == ZB_FAMILY_1541) return true;
+    /* The MSD's fast file writer (filewritemsd.a65) works for most files, but
+     * on a real SD-2 it stopped for good in the middle of one file, every
+     * time, for reasons not found yet. So the MSD writes files at standard
+     * speed, which is safe, until that is understood. */
+    if (drive->is_msd) return false;
     if (drive->family != ZB_FAMILY_1581 && (drive->family != ZB_FAMILY_157X || !zb_has_fast_1571(t))) return false;
     if (!drive->file_programs_fit) drive->file_programs_fit = has_file_routines(drive) ? 1 : -1;
     return drive->file_programs_fit > 0;
