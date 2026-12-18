@@ -120,7 +120,7 @@ Add `--help` to see all options, for example `.\image --help`. `/?` works too.
 | `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
 | `drive detect`, `drive reset` | The same as with `image` | |
 
-**Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031 and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, MSD SD-1, 2040, 3040 and 4040 should work, but nobody has tried them yet.
+**Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031, 4040 (an early one with DOS 2.0) and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, MSD SD-1, 2040 and 3040 should work, but nobody has tried them yet.
 
 **The MSD on IEEE-488.** The MSD SD-1 and SD-2 also have an IEEE-488 port, but with the ZoomFloppy it does not work reliably yet: the drive often stops in the middle of an answer, and ZoomBlaster has to reset it. Connect an MSD with a serial (IEC) cable instead. ZoomBlaster warns you if it finds one on IEEE-488.
 

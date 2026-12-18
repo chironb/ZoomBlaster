@@ -406,11 +406,37 @@ static bool can_be_fast(zb_disk_transfer *r)
     return r->drive->family == ZB_FAMILY_1541 && !strcmp(r->format->extension, "d64");
 }
 
+/* The DOS of the 2040, 3040 and 4040 writes its copy of the BAM (track 18
+ * sector 0) to the disk whenever a direct-access channel closes, changed or
+ * not; later DOS versions write it only when it changed. After an image has
+ * been written, that copy still belongs to the old disk. "I" first: it lets go
+ * of the channel without writing anything, and reads the new BAM from the disk. */
+static bool writes_bam_on_every_close(const zb_drive *drive)
+{ return drive->family == ZB_FAMILY_2040 || drive->family == ZB_FAMILY_4040; }
+
+static zb_result let_go_without_writing(zb_disk_transfer *r)
+{
+    char command[8];
+    int status;
+    zb_result result;
+    snprintf(command, sizeof command, "I%d", r->drive->unit);
+    result = zb_drive_command(r->drive, command, -1);
+    if (result != ZB_OK) return result;
+    status = zb_drive_status(r->drive, ZB_PATIENCE_DISK_MS);
+    if (status < 0) return (zb_result)status;
+    zb_log("initialize before closing, so the old BAM is not written back: %s", r->drive->status_text);
+    return ZB_OK;
+}
+
 /* Ends whatever runs in the drive, so that another job can begin. */
 static zb_result finish_job(zb_disk_transfer *r)
 {
     zb_result result = fast_stop(r);
-    if (result == ZB_OK && r->channel_open) { r->channel_open = false; result = zb_drive_close(r->drive, DATA_CHANNEL); }
+    if (result == ZB_OK && r->channel_open) {
+        r->channel_open = false;
+        if (writes_bam_on_every_close(r->drive)) result = let_go_without_writing(r);
+        if (result == ZB_OK) result = zb_drive_close(r->drive, DATA_CHANNEL);
+    }
     return result;
 }
 
