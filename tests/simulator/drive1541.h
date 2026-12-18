@@ -21,6 +21,8 @@ typedef struct drive1541 {
     cpu6502 cpu;
     uint8_t ram[2048], rom[32768];
     bool is_1571;                /* two heads, 2 MHz, and more ROM */
+    bool is_2031;                /* the same disk side, but IEEE-488 at $1800 */
+    uint8_t host_lines, host_data;   /* IEEE-488, as in drive_ieee.h: a set bit is pulled low */
     uint8_t burst_chip[16], half_cycle;
     bool byte_ready, disk_chip_busy;
     via6522 serial_via, disk_via;
@@ -52,4 +54,8 @@ void drive1541_insert_blank(drive1541 *drive);
 void drive1541_run_until(drive1541 *drive, uint64_t cycle);
 void drive1541_set_host_wires(drive1541 *drive, uint8_t wires);
 uint8_t drive1541_wires(const drive1541 *drive);
+/* A 2031: the IEEE-488 lines and data it pulls low, and what everyone else pulls. */
+void drive2031_set_host(drive1541 *drive, uint8_t lines, uint8_t data);
+uint8_t drive2031_lines(const drive1541 *drive);
+uint8_t drive2031_data(const drive1541 *drive);
 #endif

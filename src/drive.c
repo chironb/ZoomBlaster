@@ -203,11 +203,13 @@ int zb_drive_read_memory_byte(zb_drive *drive, unsigned where)
 
 /* The oldest DOS versions give one byte each time, however many are wanted.
  * Never 13 at once: the DOS takes a 13 at the end of a command for its CR,
- * drops it, and gives one byte and a CR instead. */
+ * drops it, and gives one byte and a CR instead. Never past the end of a
+ * page either: the 1541's and 2031's DOS go back to the start of the page. */
 zb_result zb_drive_read_memory(zb_drive *drive, unsigned where, uint8_t *data, int length)
 {
     while (length > 0) {
         int size = length < 64 ? length : 64, got;
+        if (size > 256 - (int)(where & 255)) size = 256 - (int)(where & 255);
         if (size == '\r') size--;
         uint8_t command[6] = { 'M', '-', 'R', (uint8_t)where, (uint8_t)(where >> 8), (uint8_t)size };
         zb_result result = zb_drive_command(drive, command, 6);

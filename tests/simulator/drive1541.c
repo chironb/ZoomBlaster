@@ -8,6 +8,7 @@
  * "byte ready" in port A. No MFM disks and no burst mode.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive1541.h"
+#include "drive_ieee.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +121,51 @@ void drive1541_set_host_wires(drive1541 *d, uint8_t wires)
     }
 }
 
+/* ---- a 2031: IEEE-488 at $1800 ----
+ * Port B: bit 0 ATN acknowledge (0 = the hardware answers ATN by itself),
+ * 1 NRFD, 2 NDAC (1 = released), 3 EOI and 6 DAV (0 = pulled), 4 talk, 7 ATN
+ * (1 = pulled). Port A is the data, inverted. While CA2 is low, bits 0 and 1
+ * read the device number switches. */
+uint8_t drive2031_lines(const drive1541 *d)
+{
+    uint8_t out = d->serial_via.port_b, dir = d->serial_via.direction_b, lines = 0;
+    if (d->held_in_reset) return 0;
+    if ((dir & 0x02) && !(out & 0x02)) lines |= IEEE_LINE_NRFD;
+    if ((dir & 0x04) && !(out & 0x04)) lines |= IEEE_LINE_NDAC;
+    if ((dir & 0x08) && !(out & 0x08)) lines |= IEEE_LINE_EOI;
+    if ((dir & 0x40) && !(out & 0x40)) lines |= IEEE_LINE_DAV;
+    if ((d->host_lines & IEEE_LINE_ATN) && !((dir & 1) && (out & 1))) lines |= IEEE_LINE_NDAC | IEEE_LINE_NRFD;
+    return lines;
+}
+
+uint8_t drive2031_data(const drive1541 *d)
+{
+    if (d->held_in_reset || !(d->serial_via.direction_b & d->serial_via.port_b & 0x10)) return 0;
+    return (uint8_t)(d->serial_via.direction_a & ~d->serial_via.port_a);
+}
+
+static uint8_t ieee_pins_b(const drive1541 *d)
+{
+    uint8_t low = d->host_lines | drive2031_lines(d), pins = 0x31;
+    if (!(low & IEEE_LINE_NRFD)) pins |= 0x02;
+    if (!(low & IEEE_LINE_NDAC)) pins |= 0x04;
+    if (!(low & IEEE_LINE_EOI)) pins |= 0x08;
+    if (!(low & IEEE_LINE_DAV)) pins |= 0x40;
+    if (low & IEEE_LINE_ATN) pins |= 0x80;
+    if ((d->serial_via.control_peripheral & 0x0e) == 0x0c) pins = (uint8_t)((pins & 0xfc) | ((d->device_number - 8) & 3));
+    return pins;
+}
+
+void drive2031_set_host(drive1541 *d, uint8_t lines, uint8_t data)
+{
+    bool atn = lines & IEEE_LINE_ATN;
+    d->host_lines = lines; d->host_data = data;
+    if (atn != d->last_atn) {
+        d->last_atn = atn;
+        if (atn == (bool)(d->serial_via.control_peripheral & 1)) via_raise(&d->serial_via, 0x02);
+    }
+}
+
 /* ---- memory ---- */
 static uint8_t drive_read(void *owner, uint16_t address)
 {
@@ -129,6 +175,7 @@ static uint8_t drive_read(void *owner, uint16_t address)
     if (address < 0x0800) return d->ram[address];
     if ((address & 0xfc00) == 0x1800) {
         uint8_t pins_a = !d->is_1571 ? 0xff : (uint8_t)(0x7e | (d->byte_ready ? 0 : 0x80) | (d->half_track == 2 ? 0 : 1));
+        if (d->is_2031) return via_read(&d->serial_via, address & 15, (uint8_t)~(d->host_data | drive2031_data(d)), ieee_pins_b(d));
         return via_read(&d->serial_via, address & 15, pins_a, serial_pins_b(d));
     }
     if ((address & 0xfc00) == 0x1c00) {

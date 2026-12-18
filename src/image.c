@@ -383,7 +383,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
     screen.live = zb_system_is_screen() && !o->common.verbose;
 
     printf("Device %d: %s\nReading a %s into %s\n", drive.device, drive.model, format->description, o->filename);
-    explain_tuning(adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040) || !reader.allow_fast);
+    explain_tuning(adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031) || !reader.allow_fast);
     fflush(stdout);
     started = adapter->transport->now_ms(adapter->transport);
     result = zb_read_disk(&reader);

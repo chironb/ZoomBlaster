@@ -44,10 +44,15 @@ The 8050, 8250, SFD-1001 and the early 4040 (the one with DOS 2.0) have an IEEE-
 | 8050 | 4:35 | **0:57** | 17:10 | **2:39** |
 | 4040 with DOS 2.0 | 1:35 | **0:25** | 5:58 | **1:31** |
 | SFD-1001, both sides | 9:06 | **1:55** | about 34:00 (estimated) | **5:00** |
+| 2031 | 2:28\* | **1:07**\* | 7:33\* | **2:13**\* |
+
+\* Measured with a simulated 2031 running its real DOS.
+
+The 2031 has only one processor, like the 1541 that came after it, and its DOS does the disk work in between, a moment at a time. For the 2031, ZoomBlaster's programs ask for one sector at a time, always the one that will come round next, and send each sector over the bus as fast as the ZoomFloppy takes it.
 
 When writing, the drive's DOS normally reads every sector back straight away, which costs a turn of the disk each time. ZoomBlaster leaves that out and reads the whole disk back at the end instead. Sectors that did not come out right are written again the normal way.
 
-The 8250 uses the same DOS and the same programs as the SFD-1001, but has only been tested with a simulated one. With other IEEE-488 drives, such as the 2031 and the common 4040, ZoomBlaster uses normal speed, and finds the best order for the sectors by itself.
+The 8250 uses the same DOS and the same programs as the SFD-1001, but has only been tested with a simulated one. With other IEEE-488 drives, such as the common 4040, ZoomBlaster uses normal speed, and finds the best order for the sectors by itself.
 
 Most of these programs come from OpenCBM. The ones for whole 1581 disks, for the MSD and for the IEEE-488 drives are new. See [CREDITS.md](CREDITS.md).
 
@@ -58,7 +63,7 @@ Most of these programs come from OpenCBM. The ones for whole 1581 disks, for the
 | | What | In ZoomBlaster | In OpenCBM |
 |---|---|---|---|
 | **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
-| **New** | Fast copying of whole 8050, 8250, SFD-1001 and 4040 disks | Reads an 8050 disk in under a minute, and writes and checks one in under 3 minutes | Normal speed only |
+| **New** | Fast copying of whole 8050, 8250, SFD-1001, 4040 and 2031 disks | Reads an 8050 disk in under a minute, and writes and checks one in under 3 minutes | Normal speed only |
 | **New** | Fast copying of whole 1581 disks | Works, and reads a disk in 5 and a half minutes | Reported as not working ([#89](https://github.com/OpenCBM/OpenCBM/issues/89)) |
 | **New** | Finding your drive | If only one is connected, no device number is needed | Always needs the number |
 | **New** | REL files | Reads and writes them, with their record length and index | Does not know them |

@@ -1,0 +1,248 @@
+; ZoomBlaster: reads a whole disk for the PC with a 2031. Started with M-E at
+; $0300, buffer 0 of the DOS, after the PC has set the bytes at $0306 to $0319.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; The 2031 has one processor, like the 1541 that came after it, and the same
+; disk controller: a job code at $00+n and the track and sector at $06+2n, for
+; the buffer at $0300+$100*n. The controller runs in the timer interrupt. Each
+; time, it reads the next header that passes and takes a read job only if its
+; sector is between 2 and 7 sectors further on; otherwise it tries again at
+; the next interrupt. So this program asks for one sector at a time, in buffer
+; 3, and picks the one that will be in that window: the first sector not yet
+; read that is at least SKIP sectors after the last one. While it sends a
+; sector the interrupts are off, so the PC gets a whole sector or nothing yet.
+; Buffer 4 holds the BAM for the DOS; the PC has the DOS read it again after.
+;
+; Each sector goes to the PC as soon as it is read, in any order within its
+; track: track, sector, the controller's answer (1 = fine), then 256 bytes.
+; The tracks come in order, and the program ends after the last one. ATN stops
+; it at any time.
+;
+; The wires, at $1800: bit 0 ATN acknowledge (0 = automatic), 1 NRFD, 2 NDAC
+; (1 = released), 3 EOI and 6 DAV (0 = pulled), 4 talk, 7 ATN (1 = pulled).
+; The data at $1801 is inverted.
+
+	*=$0300
+PORT	= $1800
+DATA	= $1801
+DDRB	= $1802
+DDRA	= $1803
+JOB	= $03		; buffer 3, at $0600
+HEADER	= $0c		; its track and sector
+BUFFER	= $0600
+NO_SYNC	= 3
+ATN_SEEN = $7c		; the DOS's mark that ATN came
+
+	jmp start
+	.byte 0		; $0303: not used (the drive)
+	.word 0		; $0304: not used (where the disk ID is)
+first	.byte 1		; $0306
+last	.byte 35	; $0307
+skip	.byte 6		; $0308: from one sector to the next asked for
+zones	.byte 17, 21, 24, 19, 30, 18, 42, 17, 0, 0, 0, 0, 0, 0, 0, 0
+		; $0309: last track of a zone, its sectors
+turn	.byte 4		; $0319: more, from the last sector of a track to the next track's first
+
+start	tsx
+	stx stack
+	lda #0
+	sta sector
+	lda first
+	jsr newtrack
+	jsr queue
+	sei		; talk
+	lda #$ff
+	sta DATA
+	sta DDRA
+	lda PORT
+	and #$fe
+	ora #$58	; talking, EOI and DAV released
+	sta PORT
+	lda #$59
+	sta DDRB
+	cli
+talk	lda PORT	; wait until the PC listens: it pulls NDAC
+	bmi abortjump
+	and #$04
+	bne talk
+	beq wait
+abortjump
+	jmp abort
+
+wait	lda answer	; a dead track: the rest is not read
+	bne ready
+	lda PORT
+	bmi abortjump
+	lda JOB
+	bmi wait
+	cmp #1
+	bne notfine
+	inc fine
+	bne ready
+notfine	cmp #NO_SYNC
+	bne ready
+	inc nosync
+ready	sei		; no jobs until the sector is sent
+	pha
+	lda track
+	jsr send
+	lda sector
+	jsr send
+	pla
+	jsr send
+	ldy #0
+loop	lda PORT	; NRFD released: the PC is ready
+	bmi abort
+	and #$02
+	beq loop
+	lda BUFFER,y
+	eor #$ff
+	sta DATA
+	lda PORT
+	and #$bf	; DAV pulled
+	sta PORT
+taken	lda PORT	; NDAC released: the byte was taken
+	bmi abort
+	and #$04
+	beq taken
+	lda PORT
+	ora #$40	; DAV released
+	sta PORT
+again	lda PORT	; NDAC pulled again
+	bmi abort
+	and #$04
+	bne again
+	iny
+	bne loop
+	ldx sector	; done
+	lda #1
+	sta done,x
+	dec left
+	bne more
+	lda last	; the track is done
+	cmp track
+	beq finish
+	lda sector
+	clc
+	adc turn
+	sta sector
+	lda track
+	clc
+	adc #1
+	jsr newtrack
+more	jsr queue
+	cli
+	jmp wait
+
+abort
+finish	sei
+	ldx stack
+	txs
+	lda #$ff	; listen again, as the DOS does
+	sta DATA
+	lda PORT
+	and #$ee	; ATN acknowledged by itself, not talking
+	ora #$4e	; NRFD, NDAC, EOI and DAV released
+	sta PORT
+	lda #0
+	sta DDRA
+	lda #$17
+	sta DDRB
+	lda PORT	; writing the data forgets the ATN interrupt:
+	bpl finish1	; so tell the DOS here, as its interrupt does
+	lda #1
+	sta ATN_SEEN
+finish1	cli
+	rts
+
+send	eor #$ff
+	tax
+send1	lda PORT	; NRFD released
+	bmi abort
+	and #$02
+	beq send1
+	stx DATA
+	lda PORT
+	and #$bf	; DAV pulled
+	sta PORT
+send3	lda PORT	; taken
+	bmi abort
+	and #$04
+	beq send3
+	lda PORT
+	ora #$40
+	sta PORT
+send5	lda PORT	; NDAC pulled again
+	bmi abort
+	and #$04
+	bne send5
+	rts
+
+; A = the track: how many sectors, none read yet.
+newtrack
+	sta track
+	ldx #0
+newtrack1
+	cmp zones,x
+	beq newtrack2
+	bcc newtrack2
+	inx
+	inx
+	cpx #16
+	bne newtrack1
+newtrack2
+	lda zones+1,x
+	sta count
+	sta left
+	ldx #31
+	lda #0
+	sta nosync
+	sta fine
+newtrack3
+	sta done,x
+	dex
+	bpl newtrack3
+	rts
+
+; Asks for the first sector not read yet that is at least SKIP after the last.
+queue	lda sector
+	clc
+	adc skip
+queue1	cmp count
+	bcc queue2
+	sbc count
+	bcs queue1
+queue2	tax
+	lda done,x
+	beq queue3
+	inx
+	txa
+	bne queue1
+queue3	stx sector
+	lda #0
+	sta answer
+	lda fine	; a dead track: no more looking
+	bne look
+	lda nosync
+	cmp #3
+	bcc look
+	lda #NO_SYNC
+	sta answer
+	rts
+look	lda track
+	sta HEADER
+	stx HEADER+1
+	lda #$80	; read
+	sta JOB
+	rts
+
+stack	.byte 0
+track	.byte 0
+count	.byte 0
+left	.byte 0
+sector	.byte 0
+answer	.byte 0
+nosync	.byte 0
+fine	.byte 0
+done	.res 32

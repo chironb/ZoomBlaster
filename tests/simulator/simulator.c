@@ -54,7 +54,7 @@ static drive1541 another_1541;                 /* ZB_SIM_ANOTHER: its device num
 static bool has_another;
 static drive1581 simulated_1581;
 static drive_ieee ieee_drive;
-static enum { DRIVE_NONE, DRIVE_1541, DRIVE_1581, DRIVE_IEEE } drive_kind;
+static enum { DRIVE_NONE, DRIVE_1541, DRIVE_1581, DRIVE_IEEE, DRIVE_2031 } drive_kind;
 static uint64_t freeze_at, dead_at, cancel_at, unplug_at;
 static bool frozen, dead;
 static uint64_t resets_when_frozen;
@@ -85,6 +85,9 @@ static uint8_t adapter_ieee_lines(void)
 }
 
 static uint8_t adapter_ieee_data(void) { return (uint8_t)(port_direction[SIM_PORT_B] & ~port_value[SIM_PORT_B]); }
+static bool is_ieee(void) { return drive_kind == DRIVE_IEEE || drive_kind == DRIVE_2031; }
+static uint8_t drive_ieee_lines(void) { return drive_kind == DRIVE_2031 ? (frozen || dead ? IEEE_LINE_NDAC | IEEE_LINE_NRFD : drive2031_lines(&simulated_1541)) : ieee_drive.lines; }
+static uint8_t drive_ieee_data(void) { return drive_kind == DRIVE_2031 ? (frozen || dead ? 0 : drive2031_data(&simulated_1541)) : ieee_drive.data; }
 
 static void run_drive(void)
 {
@@ -100,6 +103,11 @@ static void run_drive(void)
             drive1541_set_host_wires(&another_1541, adapter_iec_wires() | drive1541_wires(&simulated_1541));
             drive1541_run_until(&another_1541, now_us);
         }
+    } else if (drive_kind == DRIVE_2031) {
+        if (freeze_at && now_us >= freeze_at) { frozen = true; freeze_at = 0; }
+        drive2031_set_host(&simulated_1541, adapter_ieee_lines(), adapter_ieee_data());
+        if (frozen || dead) simulated_1541.cpu.cycles = now_us;
+        else drive1541_run_until(&simulated_1541, now_us);
     } else if (drive_kind == DRIVE_1581) {
         if (freeze_at && now_us >= freeze_at) { frozen = true; freeze_at = 0; resets_when_frozen = simulated_1581.resets; }
         drive1581_set_host_wires(&simulated_1581, adapter_iec_wires());
@@ -195,9 +203,9 @@ uint8_t sim_pins(int port)
 {
     uint8_t pins = 0;
     advance(ACCESS_TICKS);
-    if (drive_kind == DRIVE_IEEE) {
-        uint8_t low = adapter_ieee_lines() | ieee_drive.lines;
-        if (port == SIM_PORT_B) return (uint8_t)~(adapter_ieee_data() | ieee_drive.data);
+    if (is_ieee()) {
+        uint8_t low = adapter_ieee_lines() | drive_ieee_lines();
+        if (port == SIM_PORT_B) return (uint8_t)~(adapter_ieee_data() | drive_ieee_data());
         if (port == SIM_PORT_C) {
             if (!(low & IEEE_LINE_DAV)) pins |= 0x10;
             if (!(low & IEEE_LINE_EOI)) pins |= 0x20;
@@ -390,7 +398,7 @@ static void sim_close(zb_transport *t)
     const char *save = getenv("ZB_SIM_SAVE");
     /* A 1581 keeps the last track in its memory and writes it a moment later. */
     if (save && drive_kind == DRIVE_1581 && !adapter_gone) sim_sleep_ms(t, 3000);
-    if (save && drive_kind == DRIVE_1541 && !drive1541_save_raw(&simulated_1541, save)) fail("cannot save the disk");
+    if (save && (drive_kind == DRIVE_1541 || drive_kind == DRIVE_2031) && !drive1541_save_raw(&simulated_1541, save)) fail("cannot save the disk");
     if (save && drive_kind == DRIVE_1581 && !drive1581_save(&simulated_1581, save)) fail("cannot save the disk");
     if (save && drive_kind == DRIVE_IEEE) {
         FILE *file = fopen(save, "wb");
@@ -432,6 +440,7 @@ static void scene(void)
     else if (!strcmp(kind, "1571")) { drive_kind = DRIVE_1541; sides = 2; size *= 2; }
     else if (!strcmp(kind, "1581")) { drive_kind = DRIVE_1581; size = D81_SIZE; }
     else if (!strcmp(kind, "none")) drive_kind = DRIVE_NONE;
+    else if (!strcmp(kind, "2031")) drive_kind = DRIVE_2031;
     else {
         drive_kind = DRIVE_IEEE;
         ieee_drive.device_number = device;
@@ -454,7 +463,7 @@ static void scene(void)
     for (const char *p = setting("ZB_SIM_ERRORS", ""); sscanf(p, "%d:%d:%d%n", &track, &sector, &code, &used) == 3; ) {
         int block = sector;
         for (int t = 1; t < track; t++)
-            block += drive_kind == DRIVE_1541 ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
+            block += drive_kind == DRIVE_1541 || drive_kind == DRIVE_2031 ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
                    : drive_kind == DRIVE_1581 ? 40 : ((t - 1) % 77 < 39 ? 29 : (t - 1) % 77 < 53 ? 27 : (t - 1) % 77 < 64 ? 25 : 23);
         errors[block] = (uint8_t)code;
         p += used; if (*p == ',') p++;
@@ -470,6 +479,14 @@ static void scene(void)
             if (!drive1541_load_rom(&another_1541, setting("ZB_SIM_ROM", ""))) fail("cannot read the ROM");
             drive1541_power_on(&another_1541, atoi(getenv("ZB_SIM_ANOTHER")));
         }
+        simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
+    } else if (drive_kind == DRIVE_2031) {
+        if (!drive1541_load_rom(&simulated_1541, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 2031 (16 KB) DOS ROM file");
+        simulated_1541.is_2031 = true;
+        drive1541_power_on(&simulated_1541, device);
+        if (disk && strstr(disk, ".raw")) { if (!drive1541_load_raw(&simulated_1541, disk)) fail("cannot read the raw disk"); }
+        else if (disk) drive1541_insert_disk(&simulated_1541, load(disk, size), errors, 1);
+        else if (getenv("ZB_SIM_BLANK")) drive1541_insert_blank(&simulated_1541);
         simulated_1541.write_protected = getenv("ZB_SIM_PROTECTED") != NULL;
     } else if (drive_kind == DRIVE_1581) {
         if (!drive1581_load_rom(&simulated_1581, setting("ZB_SIM_ROM", ""))) fail("set ZB_SIM_ROM to a 32 KB 1581 DOS ROM file");
@@ -505,7 +522,7 @@ zb_transport *zb_transport_open(int adapter_number, zb_result *result)
         /* As if a program had been killed while reading: the adapter is still
          * waiting for a sector that nobody will ever collect. */
         uint8_t info[8], listen[] = { 9, 0x12, 2, 0, 0x28, 0x6f }, wait[] = { 28, 1, 1, 0 };
-        if (drive_kind == DRIVE_IEEE) wait[0] = 9, wait[1] = 0x10, wait[2] = 200;
+        if (is_ieee()) wait[0] = 9, wait[1] = 0x10, wait[2] = 200;
         sim_control_in(t, 1, info, 8, 1000);
         sim_bulk_out(t, listen, 4, 1000); sim_bulk_out(t, listen + 4, 2, 1000);
         sim_sleep_ms(t, 50);

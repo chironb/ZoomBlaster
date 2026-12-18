@@ -114,7 +114,7 @@ static zb_result fast_stop(zb_disk_transfer *r)
  * while the controller keeps reading the next sectors. The ZoomFloppy cannot
  * write to the bus right after reading from it, so the program gets all it
  * needs before it starts, and then only talks. */
-enum { IEEE_RECORD = 3 + 256, IEEE_PROGRAM_AT = 0x1100, IEEE_ZONES = 8 };
+enum { IEEE_RECORD = 3 + 256, IEEE_PROGRAM_AT = 0x1100, IEEE_2031_PROGRAM_AT = 0x0300, IEEE_ZONES = 8 };
 
 /* Where the bytes that fastieee.a65 and fastieeew.a65 rely on are in the
  * 8050's DOS 2.5, in DOS 2.7 (8250, SFD-1001, and 8050s that were given it)
@@ -143,6 +143,17 @@ static const rom_bytes dos_2_0[] = {
     { 0xd66c, 12, { 0x2c, 0x82, 0x02, 0x10, 0xfb, 0xb5, 0xb5, 0x49, 0xff, 0x8d, 0x02, 0x02 } },
 };
 
+/* The 2031 has one processor and the disk side of a 1541: fast2031.a65 needs
+ * its timer interrupt, the job queue at $00 with the headers at $06, and the
+ * wires at $1800. */
+static const rom_bytes dos_2_6_2031[] = {
+    { 0xfeb6, 16, { 0x48, 0x8a, 0x48, 0x98, 0x48, 0xad, 0x0d, 0x18, 0x29, 0x02, 0xf0, 0x03, 0x20, 0x81, 0xe8, 0xad } },
+    { 0xf2fe, 16, { 0xba, 0x86, 0x49, 0xad, 0x04, 0x1c, 0xad, 0x0c, 0x1c, 0x09, 0x0e, 0x8d, 0x0c, 0x1c, 0xa0, 0x05 } },
+    { 0xf30e, 7, { 0xb9, 0x00, 0x00, 0x10, 0x2e, 0xc9, 0xd0 } },
+    { 0xf3e1, 16, { 0xa4, 0x3f, 0xb9, 0x00, 0x00, 0x48, 0x10, 0x10, 0x29, 0x78, 0x85, 0x45, 0x98, 0x0a, 0x69, 0x06 } },
+    { 0xea17, 10, { 0xa9, 0x59, 0x8d, 0x02, 0x18, 0xa9, 0xff, 0x8d, 0x03, 0x18 } },
+};
+
 static bool has_rom_bytes(zb_drive *drive, const rom_bytes *list, size_t count)
 {
     uint8_t found[16];
@@ -160,10 +171,11 @@ static bool can_stream(zb_disk_transfer *r)
 {
     zb_drive *drive = r->drive;
     if (!r->allow_fast || !drive->adapter->is_ieee488) return false;
-    if (drive->family != ZB_FAMILY_8050 && drive->family != ZB_FAMILY_8250 && drive->family != ZB_FAMILY_4040) return false;
+    if (drive->family != ZB_FAMILY_8050 && drive->family != ZB_FAMILY_8250 && drive->family != ZB_FAMILY_4040 && drive->family != ZB_FAMILY_2031) return false;
     if (!drive->fast_programs_fit) {
         bool fits;
-        if (drive->family == ZB_FAMILY_4040) fits = has_rom_bytes(drive, dos_2_0, COUNT(dos_2_0));
+        if (drive->family == ZB_FAMILY_2031) fits = has_rom_bytes(drive, dos_2_6_2031, COUNT(dos_2_6_2031));
+        else if (drive->family == ZB_FAMILY_4040) fits = has_rom_bytes(drive, dos_2_0, COUNT(dos_2_0));
         else if (drive->family == ZB_FAMILY_8050) fits = has_rom_bytes(drive, dos_2_5, COUNT(dos_2_5)) || has_rom_bytes(drive, dos_2_7, COUNT(dos_2_7));
         else fits = has_rom_bytes(drive, dos_2_7, COUNT(dos_2_7)) || has_rom_bytes(drive, dos_2_5, COUNT(dos_2_5));
         drive->fast_programs_fit = fits ? 1 : -1;
@@ -174,7 +186,7 @@ static bool can_stream(zb_disk_transfer *r)
 /* From one sector to the next queued. The controller takes whichever comes
  * round first anyway, but needs a few sectors between two jobs: measured on a
  * real 8050, 3 is best for reading and 2 for writing. ZB_IEEE_SKIP tries others. */
-enum { READ_SKIP = 3, WRITE_SKIP = 2 };
+enum { READ_SKIP = 3, WRITE_SKIP = 2, READ_SKIP_2031 = 8, WRITE_SKIP_2031 = 8, TURN_2031 = 4 };
 static int stream_skip(int usual)
 {
     const char *text = getenv("ZB_IEEE_SKIP");
@@ -184,11 +196,14 @@ static int stream_skip(int usual)
 
 static zb_result stream_start(zb_disk_transfer *r, int skip)
 {
-    uint8_t program[sizeof drivecode_fastieee], start[5] = { 'M', '-', 'E', (uint8_t)IEEE_PROGRAM_AT, (uint8_t)(IEEE_PROGRAM_AT >> 8) };
+    bool is_2031 = r->drive->family == ZB_FAMILY_2031;
+    uint8_t program[sizeof drivecode_fastieee > sizeof drivecode_fast2031 ? sizeof drivecode_fastieee : sizeof drivecode_fast2031];
+    unsigned at = is_2031 ? IEEE_2031_PROGRAM_AT : IEEE_PROGRAM_AT, size = is_2031 ? sizeof drivecode_fast2031 : sizeof drivecode_fastieee;
+    uint8_t start[5] = { 'M', '-', 'E', (uint8_t)at, (uint8_t)(at >> 8) };
     unsigned id_at = (r->drive->family == ZB_FAMILY_4040 ? 0x4340 : 0x4342) + 2u * (unsigned)r->drive->unit;
     int zones = 0;
     zb_result result;
-    memcpy(program, drivecode_fastieee, sizeof program);
+    memcpy(program, is_2031 ? drivecode_fast2031 : drivecode_fastieee, size);
     program[3] = (uint8_t)r->drive->unit;
     program[4] = (uint8_t)id_at; program[5] = (uint8_t)(id_at >> 8);
     program[6] = 1; program[7] = (uint8_t)r->format->tracks;
@@ -202,7 +217,9 @@ static zb_result stream_start(zb_disk_transfer *r, int skip)
         zones++;
     }
     zb_log("starting the fast reader in the drive, %d sectors apart", skip);
-    result = zb_drive_write_memory(r->drive, IEEE_PROGRAM_AT, program, (int)sizeof program);
+    /* The 2031's DOS needs the disk ID for its jobs, from the disk in it now. */
+    result = is_2031 ? zb_drive_command(r->drive, (const uint8_t *)"I0", 2) : ZB_OK;
+    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, (int)at, program, (int)size);
     if (result == ZB_OK) result = zb_drive_command(r->drive, start, 5);
     if (result == ZB_OK) r->fast_running = true;
     return result;
@@ -242,7 +259,7 @@ static zb_result stream_disk(zb_disk_transfer *r)
 {
     zb_transport *transport = r->drive->adapter->transport;
     uint8_t record[IEEE_RECORD];
-    zb_result result = stream_start(r, stream_skip(READ_SKIP));
+    zb_result result = stream_start(r, stream_skip(r->drive->family == ZB_FAMILY_2031 ? READ_SKIP_2031 : READ_SKIP));
     for (int track = 1; result == ZB_OK && track <= r->format->tracks; track++) {
         int sectors = zb_format_sectors(r->format, track);
         bool seen[64] = { false };
@@ -270,8 +287,11 @@ static zb_result stream_disk(zb_disk_transfer *r)
         }
         if (result == ZB_OK) zb_log("track %d: %d ms", track, (int)(transport->now_ms(transport) - began));
     }
-    if (result == ZB_OK) r->fast_running = false;          /* it ended by itself after the last track */
-    else if (stream_stop(r) != ZB_OK) r->drive->adapter->needs_recovery = true;
+    if (result == ZB_OK) {
+        r->fast_running = false;                           /* it ended by itself after the last track */
+        /* The 2031's program used the buffer where its DOS keeps the BAM. */
+        if (r->drive->family == ZB_FAMILY_2031) result = zb_drive_command(r->drive, (const uint8_t *)"I0", 2);
+    } else if (stream_stop(r) != ZB_OK) r->drive->adapter->needs_recovery = true;
     return result;
 }
 
@@ -297,37 +317,58 @@ static zb_result stream_wait_for_listener(zb_disk_transfer *r)
     }
 }
 
+/* The order the 2031 writes a track in: each time the first sector not yet
+ * written that is at least SKIP after the last one, as fast2031.a65 reads. */
+static int next_2031_sector(bool *done, int sectors, int after, int skip)
+{
+    int sector = (after + skip) % sectors;
+    while (done[sector]) sector = (sector + 1) % sectors;
+    done[sector] = true;
+    return sector;
+}
+
 static zb_result stream_write(zb_disk_transfer *r)
 {
     zb_transport *transport = r->drive->adapter->transport;
-    uint8_t program[sizeof drivecode_fastieeew], start[5] = { 'M', '-', 'E', (uint8_t)IEEE_PROGRAM_AT, (uint8_t)(IEEE_PROGRAM_AT >> 8) };
+    bool is_2031 = r->drive->family == ZB_FAMILY_2031;
+    uint8_t program[sizeof drivecode_fastieeew > sizeof drivecode_fast2031w ? sizeof drivecode_fastieeew : sizeof drivecode_fast2031w];
+    unsigned at = is_2031 ? IEEE_2031_PROGRAM_AT : IEEE_PROGRAM_AT, size = is_2031 ? sizeof drivecode_fast2031w : sizeof drivecode_fastieeew;
+    uint8_t start[5] = { 'M', '-', 'E', (uint8_t)at, (uint8_t)(at >> 8) };
     uint8_t record[IEEE_WRITE_RECORD], report[IEEE_REPORT];
     static const uint8_t end[2] = { 0, 0xff };
     unsigned id_at = (r->drive->family == ZB_FAMILY_4040 ? 0x4340 : 0x4342) + 2u * (unsigned)r->drive->unit;
-    int skip = stream_skip(WRITE_SKIP), blocks = zb_format_blocks(r->format), got = 0;
+    int skip = stream_skip(is_2031 ? WRITE_SKIP_2031 : WRITE_SKIP), blocks = zb_format_blocks(r->format), got = 0, last = -skip;
     zb_result result;
-    memcpy(program, drivecode_fastieeew, sizeof program);
-    program[3] = (uint8_t)r->drive->unit;
-    program[4] = (uint8_t)id_at; program[5] = (uint8_t)(id_at >> 8);
+    memcpy(program, is_2031 ? drivecode_fast2031w : drivecode_fastieeew, size);
+    if (!is_2031) {
+        program[3] = (uint8_t)r->drive->unit;
+        program[4] = (uint8_t)id_at; program[5] = (uint8_t)(id_at >> 8);
+    }
     zb_log("starting the fast writer in the drive, %d sectors apart", skip);
-    result = zb_drive_write_memory(r->drive, IEEE_PROGRAM_AT, program, (int)sizeof program);
+    /* The 2031's DOS needs the disk ID for its jobs, from the disk in it now. */
+    result = is_2031 ? zb_drive_command(r->drive, (const uint8_t *)"I0", 2) : ZB_OK;
+    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, (int)at, program, (int)size);
     if (result == ZB_OK) result = zb_drive_command(r->drive, start, 5);
     if (result == ZB_OK) { r->fast_running = true; result = stream_wait_for_listener(r); }
     for (int track = 1; result == ZB_OK && track <= r->format->tracks; track++) {
         int sectors = zb_format_sectors(r->format, track);
+        bool done[64] = { false };
+        int order[64], count = 0;
         uint64_t began = transport->now_ms(transport);
-        /* 0, SKIP, 2*SKIP ... then 1, 1+SKIP ...: the jobs that wait are spread round the track */
-        for (int round = 0; result == ZB_OK && round < skip; round++) {
-            for (int sector = round; result == ZB_OK && sector < sectors; sector += skip) {
-                int block = zb_format_block(r->format, track, sector);
-                if (zb_cancel_now) { result = ZB_CANCELLED; break; }
-                record[0] = (uint8_t)track; record[1] = (uint8_t)sector;
-                memcpy(record + 2, r->data + 256 * (size_t)block, 256);
-                got = zb_bus_write(r->drive->adapter, false, false, record, IEEE_WRITE_RECORD, ZB_PATIENCE_DISK_MS);
-                if (got < 0) result = (zb_result)got;
-                else if (got != IEEE_WRITE_RECORD) result = ZB_DRIVE_SILENT;
-                else if (r->on_sector) r->on_sector(r, track, sector, ZB_SECTOR_OK);
-            }
+        if (track > 1) last += TURN_2031;
+        /* 0, SKIP, 2*SKIP ... then 1, 1+SKIP ...: the jobs that wait are spread
+         * round the track. The 2031 does one job at a time. */
+        if (is_2031) while (count < sectors) order[count++] = last = next_2031_sector(done, sectors, last, skip);
+        else for (int round = 0; round < skip; round++) for (int sector = round; sector < sectors; sector += skip) order[count++] = sector;
+        for (int i = 0; result == ZB_OK && i < count; i++) {
+            int sector = order[i], block = zb_format_block(r->format, track, sector);
+            if (zb_cancel_now) { result = ZB_CANCELLED; break; }
+            record[0] = (uint8_t)track; record[1] = (uint8_t)sector;
+            memcpy(record + 2, r->data + 256 * (size_t)block, 256);
+            got = zb_bus_write(r->drive->adapter, false, false, record, IEEE_WRITE_RECORD, ZB_PATIENCE_DISK_MS);
+            if (got < 0) result = (zb_result)got;
+            else if (got != IEEE_WRITE_RECORD) result = ZB_DRIVE_SILENT;
+            else if (r->on_sector) r->on_sector(r, track, sector, ZB_SECTOR_OK);
         }
         if (result == ZB_OK) zb_log("track %d: %d ms", track, (int)(transport->now_ms(transport) - began));
     }
@@ -347,6 +388,8 @@ static zb_result stream_write(zb_disk_transfer *r)
         return result;
     }
     r->fast_running = false;                               /* it ended by itself */
+    /* The 2031's DOS must read the new BAM. */
+    if (is_2031 && zb_drive_command(r->drive, (const uint8_t *)"I0", 2) != ZB_OK) r->drive->adapter->needs_recovery = true;
     memset(r->codes, ZB_SECTOR_OK, (size_t)blocks);
     zb_log("the fast writer says: %d jobs went wrong%s", report[0], report[1] ? ", and more" : "");
     for (int i = 0; i < report[0] && i < IEEE_KEPT; i++) {

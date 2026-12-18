@@ -1,0 +1,277 @@
+; ZoomBlaster: writes a whole disk for the PC with a 2031. Started with M-E at
+; $0300; uses buffers 0 to 3.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; It listens for sectors: track, sector, then 256 bytes; track 0 ends. Each one
+; goes to buffer 3 and is written by an "execute" job for buffer 2 (job code
+; $E0), whose code at $0500 is below: the DOS's controller moves the head to
+; the track and starts it, in the timer interrupt. It writes the sector like
+; the DOS does, with the DOS's own routines for the checksum, the conversion
+; to GCR and finding the header, but leaves out the DOS's check that reads the
+; sector back on the next turn of the disk: reading the whole disk back
+; afterwards is the real check. The PC sends the sectors in the order that
+; suits the disk; while a sector comes the interrupts are off.
+;
+; At the end it talks once: how many jobs went wrong, whether there were more
+; than it kept, then 48 times track, sector and what the controller said.
+; After "write protect on" (8) it takes the rest but writes nothing more. ATN
+; stops it at any time.
+;
+; The wires, at $1800: bit 0 ATN acknowledge (0 = automatic), 1 NRFD, 2 NDAC
+; (1 = released), 3 EOI and 6 DAV (0 = pulled), 4 talk, 7 ATN (1 = pulled).
+; The data at $1801 is inverted.
+
+	*=$0300
+PORT	= $1800
+DATA	= $1801
+DDRB	= $1802
+DDRA	= $1803
+JOB	= $02		; buffer 2: the code below at $0500
+HEADER	= $0a		; its track and sector
+BUFFER	= $0600		; buffer 3: the sector
+KEPT	= 48
+PROTECTED = 8
+ATN_SEEN = $7c		; the DOS's mark that ATN came
+; In the DOS (2031, 901484-03 and -05; checked by the PC before)
+JOBNUMBER = $3f
+BUFPTR	= $30		; the buffer the routines work on
+HDRPTR	= $32		; the track and sector they look for
+CHECK	= $3a		; the data's checksum
+GCR	= $50		; the buffer holds GCR, to be turned back
+CHECKSUM = $f637
+TOGCR	= $f7dd
+FINDHEADER = $f55e
+JOBDONE	= $f9b7		; A = the answer for the job
+
+	jmp start
+
+start	tsx
+	stx stack
+	sei
+	lda #0
+	sta failed
+	sta more
+	sta protect
+	lda PORT
+	and #$f8	; ATN acknowledged by itself; NDAC pulled: here is a
+	sta PORT	; listener; NRFD pulled until it really listens
+
+record	jsr get
+	bne gottrack
+	jmp finished	; track 0
+gottrack
+	sta track
+	jsr get
+	sta sector
+	ldy #0
+loop	jsr get
+	sta BUFFER,y
+	iny
+	bne loop
+	lda protect	; nothing more is written
+	bne record
+	lda track
+	sta HEADER
+	lda sector
+	sta HEADER+1
+	lda #$e0	; execute
+	sta JOB
+	cli
+done	lda PORT
+	bmi abort
+	lda JOB
+	bmi done
+	sei
+	cmp #1
+	beq record
+	cmp #PROTECTED
+	bne keep
+	sta protect
+keep	ldx failed
+	cpx #KEPT
+	bcc keep1
+	inc more
+	bcs record
+keep1	pha
+	txa
+	asl
+	adc failed
+	tax
+	lda track
+	sta kept,x
+	lda sector
+	sta kept+1,x
+	pla
+	sta kept+2,x
+	inc failed
+	jmp record
+
+finished
+	lda PORT	; talk
+	ora #$5e	; NRFD, NDAC, EOI and DAV released; talking
+	sta PORT
+	lda #$ff
+	sta DATA
+	sta DDRA
+	lda #$59
+	sta DDRB
+talk	lda PORT	; wait until the PC listens: it pulls NDAC
+	bmi abort
+	and #$04
+	bne talk
+	lda failed
+	jsr send
+	lda more
+	jsr send
+	ldy #0
+tell	lda kept,y
+	jsr send
+	iny
+	cpy #KEPT*3
+	bne tell
+
+abort
+finish	sei
+	ldx stack
+	txs
+	lda #$ff	; listen again, as the DOS does
+	sta DATA
+	lda PORT
+	and #$ee	; ATN acknowledged by itself, not talking
+	ora #$4e	; NRFD, NDAC, EOI and DAV released
+	sta PORT
+	lda #0
+	sta DDRA
+	lda #$17
+	sta DDRB
+	lda PORT	; reading the data forgets the ATN interrupt:
+	bpl finish1	; so tell the DOS here, as its interrupt does
+	lda #1
+	sta ATN_SEEN
+finish1	cli
+	rts
+
+abort2	jmp abort
+
+send	eor #$ff
+	tax
+send1	lda PORT	; NRFD released
+	bmi abort2
+	and #$02
+	beq send1
+	stx DATA
+	lda PORT
+	and #$bf	; DAV pulled
+	sta PORT
+send3	lda PORT	; taken
+	bmi abort2
+	and #$04
+	beq send3
+	lda PORT
+	ora #$40
+	sta PORT
+send5	lda PORT	; NDAC pulled again
+	bmi abort2
+	and #$04
+	bne send5
+	rts
+
+get	lda PORT
+	ora #$02	; NRFD released: ready
+	sta PORT
+get1	lda PORT	; DAV pulled: there is a byte
+	bmi abort2
+	and #$40
+	bne get1
+	lda PORT
+	and #$fd	; NRFD pulled
+	sta PORT
+	lda DATA
+	eor #$ff
+	tax
+	lda PORT
+	ora #$04	; NDAC released: taken
+	sta PORT
+get2	lda PORT	; DAV released
+	bmi abort2
+	and #$40
+	beq get2
+	lda PORT
+	and #$fb	; NDAC pulled
+	sta PORT
+	txa
+	rts
+
+stack	.byte 0
+track	.byte 0
+sector	.byte 0
+failed	.byte 0
+more	.byte 0
+protect	.byte 0
+kept	.res KEPT*3
+
+	.res $0500 - *
+
+; The job, in the timer interrupt, with the head on the track.
+	lda #JOB
+	sta JOBNUMBER
+	lda #HEADER
+	sta HDRPTR
+	lda #0
+	sta HDRPTR+1
+	sta BUFPTR
+	lda #>BUFFER
+	sta BUFPTR+1
+	jsr CHECKSUM
+	sta CHECK
+	lda $1c00	; write protect?
+	and #$10
+	bne writable
+	lda #PROTECTED
+	jmp JOBDONE
+writable
+	jsr TOGCR
+	jsr FINDHEADER
+	ldx #8		; the gap after the header
+gap	bvc gap
+	clv
+	dex
+	bne gap
+	lda #$ff	; write
+	sta $1c03
+	lda $1c0c
+	and #$1f
+	ora #$c0
+	sta $1c0c
+	lda #$ff	; 5 bytes of sync
+	ldx #5
+	sta $1c01
+	clv
+sync	bvc sync
+	clv
+	dex
+	bne sync
+	ldy #$bb	; the first 69 bytes of GCR are there
+first	lda $0100,y
+first1	bvc first1
+	clv
+	sta $1c01
+	iny
+	bne first
+rest	lda (BUFPTR),y
+rest1	bvc rest1
+	clv
+	sta $1c01
+	iny
+	bne rest
+end	bvc end
+	lda $1c0c	; read again
+	ora #$e0
+	sta $1c0c
+	lda #0
+	sta $1c03
+	sta GCR		; the sector is not needed any more
+	lda #1
+	jmp JOBDONE
+

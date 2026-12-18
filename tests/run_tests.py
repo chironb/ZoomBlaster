@@ -9,12 +9,13 @@ The 1541 tests need the drive's original 16 KB DOS ROM, which is not included
 because it is Commodore's. Give its name with --rom or in ZB_SIM_ROM. Without
 it those tests are skipped and only the IEEE-488 drive tests run. The same goes
 for the 32 KB ROMs of a 1571 and 1581, with --rom1571 and --rom1581 or
-ZB_SIM_ROM1571 and ZB_SIM_ROM1581.
+ZB_SIM_ROM1571 and ZB_SIM_ROM1581, and the 2031's 16 KB ROM, with --rom2031 or
+ZB_SIM_ROM2031.
 SPDX-License-Identifier: GPL-2.0-or-later"""
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--rom1571", default=os.environ.get("ZB_SIM_ROM1571")); parser.add_argument("--rom1581", default=os.environ.get("ZB_SIM_ROM1581")); parser.add_argument("--only", default="")
+parser.add_argument("program"); parser.add_argument("--rom", default=os.environ.get("ZB_SIM_ROM")); parser.add_argument("--rom1571", default=os.environ.get("ZB_SIM_ROM1571")); parser.add_argument("--rom1581", default=os.environ.get("ZB_SIM_ROM1581")); parser.add_argument("--rom2031", default=os.environ.get("ZB_SIM_ROM2031")); parser.add_argument("--only", default="")
 options = parser.parse_args()
 program = os.path.abspath(options.program)
 file_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("image", "file"))
@@ -893,10 +894,41 @@ def _(n):
     for tool in (Run, File, Drive):
         for word in ("--help", "-h", "/?"): r = tool(n, [word]); check(r, r.code == 0 and "You can leave it" in r.text and "the default) to 11" not in r.text and max(map(len, r.text.splitlines())) <= 84, "fit the screen")
 
+# ---- 2031, real DOS ROM: one processor, the disk side of a 1541, IEEE-488 ----
+def sim2031(**more): return dict(drive="2031", rom=options.rom2031, **more)
+@test("2031 detect", rom="2031")
+def _(n): r = Run(n, ["detect"], **sim2031()); check(r, r.code == 0 and "Device  8: 2031" in r.text, "find it")
+@test("2031 fast read", rom="2031")
+def _(n): r = Run(n, ["read"], "a.d64", **sim2031(disk=D64)); perfect(r, d64); is_fast(r, 90); check(r, "best pace" not in r.text, "no tuning")
+@test("2031 standard read", rom="2031")
+def _(n): r = Run(n, ["read", "--speed", "standard"], "a.d64", **sim2031(disk=D64)); perfect(r, d64); check(r, seconds_taken(r) > 120, "the standard way")
+@test("2031 bad sectors, fast", rom="2031")
+def _(n): bad_sectors(Run(n, ["read", "--retries", "1"], "a.d64", **sim2031(disk=D64, errors=BAD)))
+@test("2031 a dead track, fast", rom="2031")
+def _(n):
+    r = Run(n, ["read", "--retries", "0"], "a.d64", **sim2031(disk=D64, errors=",".join(f"25:{s}:3" for s in range(18)))); check(r, r.code == 1 and "18 bad sectors" in r.text, "report the track")
+    image = r.image(); check(r, image[:d64_block(25, 0) * 256] == d64[:d64_block(25, 0) * 256] and image[d64_block(26, 0) * 256:174848] == d64[d64_block(26, 0) * 256:], "the rest perfect"); is_fast(r, 90)
+@test("2031 read, cancelled", rom="2031")
+def _(n): r = Run(n, ["read"], "a.d64", **sim2031(disk=D64, cancel_ms=30000)); check(r, r.code == 4 and os.path.exists(r.path + ".partial"), "stop cleanly")
+@test("2031 fast write over a used disk", rom="2031")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G64], **sim2031(disk=D64, save=disk)); wrote(r, 683); is_fast(r, 200); on_disk(n, disk, g64, **sim2031())
+# The DOS writes only on a disk whose BAM says it is a 1541/2031 disk (else
+# error 73); the fast writer does not ask.
+T2031, t2031 = titled("target2031.d64", generator.randbytes(174848), d64_block(18, 0) * 256, b"\x12\x01A\0" + bytes(140) + TITLE)
+@test("2031 standard write", rom="2031")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", "--speed", "standard", G64], **sim2031(disk=T2031, save=disk)); wrote(r, 683); on_disk(n, disk, g64, **sim2031())
+@test("2031 write protected disk", rom="2031")
+def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G64], **sim2031(disk=D64, protected=1, save=disk)), "write protected"); on_disk(n, disk, d64, **sim2031())
+@test("2031 write, a spot that cannot be found", rom="2031")
+def _(n):
+    disk = saved(n); r = Run(n, ["write", "--force", G64], **sim2031(disk=D64, save=disk, errors="12:4:2"))
+    check(r, r.code == 1 and "Track 12 sector  4" in r.text, "say which one")
+
 def run_one(entry):
     name, rom, function = entry
     if rom == "1571" and not options.rom1571: return name, "skipped (no 1571 ROM)"
     if rom == "1581" and not options.rom1581: return name, "skipped (no 1581 ROM)"
+    if rom == "2031" and not options.rom2031: return name, "skipped (no 2031 ROM)"
     if rom is True and not options.rom: return name, "skipped (no 1541 ROM)"
     try: function(name); return name, None
     except (AssertionError, OSError, subprocess.TimeoutExpired) as problem: return name, f"FAILED: {problem}"
