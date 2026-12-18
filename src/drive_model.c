@@ -310,6 +310,7 @@ static zb_result look_at_msd(zb_drive *drive)
     if (second < 0) return (zb_result)second;
     if (jiffy) sscanf(jiffy + 4, " %7[0-9.]", version);
     drive->units = second ? 2 : 1;
+    drive->is_msd = true;
     snprintf(drive->model, sizeof drive->model, "MSD SD-%d%s%s", drive->units, jiffy ? " with JiffyDOS " : "", version);
     return ZB_OK;
 }
@@ -321,7 +322,7 @@ zb_result zb_drive_identify(zb_drive *drive)
     unsigned vector;
     zb_result result = read_word(drive, 0xff40, &drive->rom_signature);
     if (result != ZB_OK) return result;
-    drive->greeting[0] = drive->controller_rom[0] = 0; drive->units = drive->sides = 0; set_model(drive, ZB_FAMILY_UNKNOWN, "unknown drive");
+    drive->greeting[0] = drive->controller_rom[0] = 0; drive->units = drive->sides = 0; drive->is_msd = false; set_model(drive, ZB_FAMILY_UNKNOWN, "unknown drive");
     if (drive->rom_signature == 0xaaaa) {
         /* Only filler there. Plain 1541s have that, but so do the 2031, 8250
          * and SFD-1001, so look at the interrupt vector as well. */

@@ -1,0 +1,49 @@
+; ZoomBlaster: reads sectors for the PC with an MSD SD-1 or SD-2. Started
+; with M-E at $4800. Works like OpenCBM's turboread1541.a65 by Joe Forster/STA,
+; as seen from the PC: it takes a track and a sector, and answers with a
+; status byte and the 256 bytes. Track 0 ends it.
+; The disk is read by the DOS itself, through its job queue, in buffer 7.
+
+	.setcpu "65C02"
+	*=$4800
+
+GET	= $4d00
+SEND	= $4d03
+READY	= $4d06
+DONE	= $4d0b
+SLOT	= 7		; job 7 uses buffer 7, at $4700
+JOBS	= $4c00		; job codes; bit 7 set while waiting
+TRACKS	= $4c0c
+SECTORS	= $4c18
+
+	jmp main
+drive	.byte 0		; set by the PC: 0 or 1
+
+main	sei
+	jsr READY
+next	jsr GET		; track
+	sta TRACKS+SLOT
+	jsr GET		; sector, also after track 0
+	sta SECTORS+SLOT
+	lda TRACKS+SLOT
+	beq finish
+	lda #$80	; read
+	ora drive
+	cli
+	sta JOBS+SLOT
+wait	lda JOBS+SLOT
+	bmi wait
+	sei
+	cmp #2		; 0 and 1 mean the sector was read
+	bcs report
+	lda #0
+report	jsr SEND
+	ldy #0
+send	lda $4700,y
+	jsr SEND
+	iny
+	bne send
+	jmp next
+finish	jsr DONE
+	cli
+	rts

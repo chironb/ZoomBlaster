@@ -1,6 +1,7 @@
 /* ZoomBlaster "drive": looking after the drives themselves.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "common.h"
+#include "drivecode_1541.h"
 #include "disk_format.h"
 #include "disk_formatter.h"
 #include "log.h"
@@ -324,6 +325,59 @@ static int read_memory(zb_drive *drive, const options *o)
     return exit_code;
 }
 
+/* Not in the help: tries the fast way of moving bytes with an MSD drive, without
+ * touching the disk. Sends a program that sends 512 known bytes, takes 256 and
+ * sends them back. */
+static int compare(const char *what, const uint8_t *got, const uint8_t *expected, int length)
+{
+    int wrong = 0;
+    for (int i = 0; i < length; i++)
+        if (got[i] != expected[i] && wrong++ < 8) printf("  byte %3d: %02X, should be %02X\n", i, got[i], expected[i]);
+    printf("%s: %s (%d of %d bytes wrong)\n", what, wrong ? "WRONG" : "right", wrong, length);
+    zb_log("%s: %d wrong", what, wrong);
+    return wrong;
+}
+
+static int msd_test(zb_drive *drive)
+{
+    static const uint8_t start[5] = { 'M', '-', 'E', 0x00, 0x4d };
+    zb_adapter *adapter = drive->adapter;
+    zb_transport *transport = adapter->transport;
+    uint8_t expected[512], got[512], mine[256];
+    uint64_t began;
+    int answer, wrong = 0, status;
+    zb_result result;
+    if (!strstr(drive->model, "MSD")) { fputs("This test is only for MSD drives.\n", stderr); return EXIT_USAGE; }
+    for (int i = 0; i < 256; i++) {
+        expected[i] = (uint8_t)(i * 167 + 13);
+        expected[256 + i] = (uint8_t)(i & 1 ? ~(i >> 1) : i >> 1);
+        mine[i] = (uint8_t)((i * 73 + 5) ^ 0x5a);
+    }
+    puts("Sending the test program");
+    result = zb_drive_write_memory(drive, 0x4d00, drivecode_msdtest, (int)sizeof drivecode_msdtest);
+    if (result == ZB_OK) result = zb_drive_command(drive, start, 5);
+    if (result != ZB_OK) return stopped(drive, result);
+    began = transport->now_ms(transport);
+    answer = zb_bus_wait(adapter, ZB_WIRE_DATA, true, ZB_PATIENCE_SHORT_MS);
+    if (answer < 0) { puts("The program did not say it is ready (the drive did not pull DATA)."); adapter->needs_recovery = true; return stopped(drive, (zb_result)answer); }
+    puts("The program is ready. Receiving 512 bytes from the drive");
+    answer = zb_fast_read(adapter, got, 512, ZB_PATIENCE_SHORT_MS);
+    printf("Received %d bytes\n", answer < 0 ? 0 : answer);
+    if (answer != 512) { adapter->needs_recovery = true; if (answer > 0) compare("From the drive, as far as it came", got, expected, answer); return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    wrong += compare("From the drive", got, expected, 512);
+    puts("Sending 256 bytes to the drive, which sends them back");
+    answer = zb_fast_write(adapter, mine, 256, ZB_PATIENCE_SHORT_MS);
+    if (answer == 256) answer = zb_fast_read(adapter, got, 256, ZB_PATIENCE_SHORT_MS);
+    if (answer != 256) { adapter->needs_recovery = true; printf("Stopped after %d bytes\n", answer < 0 ? 0 : answer); return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    wrong += compare("To the drive and back", got, mine, 256);
+    printf("1024 bytes moved in %d ms\n", (int)(transport->now_ms(transport) - began));
+    status = zb_drive_status(drive, ZB_PATIENCE_SHORT_MS);
+    if (status < 0) { puts("The drive did not answer afterwards."); return stopped(drive, (zb_result)status); }
+    printf("Afterwards the drive says: %s\n", drive->status_text);
+    puts(wrong ? "\nThe test FAILED." : "\nThe test passed.");
+    return wrong ? EXIT_FAILED : EXIT_PERFECT;
+}
+
 static int do_work(zb_adapter *adapter, const void *work_options)
 {
     const options *o = work_options;
@@ -339,12 +393,13 @@ static int do_work(zb_adapter *adapter, const void *work_options)
     if (!strcmp(verb, "command")) return send_dos_command(&drive, o);
     if (!strcmp(verb, "validate")) return validate(&drive, o);
     if (!strcmp(verb, "set-device")) return set_device(adapter, &drive, o);
+    if (!strcmp(verb, "msd-test")) return msd_test(&drive);
     return read_memory(&drive, o);
 }
 
 int main(int count, char **words)
 {
-    static const char *const verbs[] = { "detect", "reset", "status", "info", "command", "validate", "set-device", "read-memory" };
+    static const char *const verbs[] = { "detect", "reset", "status", "info", "command", "validate", "set-device", "read-memory", "msd-test" };
     options o = { 0 };
     char log_name[64];
     const char *verb;

@@ -15,11 +15,19 @@ static void notice(zb_disk_transfer *r, const char *text) { zb_log("%s", text); 
 /* ---- fast transfer: a small program running inside the drive ----
  * The programs for the 1541 and 1571 are OpenCBM's: "turboread" and "turbowrite" by Joe Forster/STA
  * read and write sectors, "s1" by Michael Klein moves the bytes. */
-typedef struct fast_program { const uint8_t *code; int length; const uint8_t *serial; int serial_length; const char *start; } fast_program;
-#define PROGRAM(name, serial, start) { drivecode_##name, sizeof drivecode_##name, drivecode_##serial, sizeof drivecode_##serial, start }
+typedef struct fast_program {
+    const uint8_t *code; int length; const uint8_t *serial; int serial_length; const char *start;
+    unsigned code_at, serial_at;
+} fast_program;
+#define PROGRAM(name, serial, start) { drivecode_##name, sizeof drivecode_##name, drivecode_##serial, sizeof drivecode_##serial, start, 0x0500, 0x0700 }
 
 static fast_program fast_program_for(const zb_disk_transfer *r)
 {
+    /* The MSD's programs are our own. They start with M-E. */
+    static const fast_program msd[2] = {
+        { drivecode_fastmsd, sizeof drivecode_fastmsd, drivecode_s1_msd, sizeof drivecode_s1_msd, NULL, 0x4800, 0x4d00 },
+        { drivecode_fastmsdw, sizeof drivecode_fastmsdw, drivecode_s1_msd, sizeof drivecode_s1_msd, NULL, 0x4800, 0x4d00 } };
+    if (r->drive->is_msd) return msd[r->job == ZB_JOB_WRITE];
     static const fast_program programs[3][2] = {
         { PROGRAM(turboread1541, s1, "U4:"), PROGRAM(turbowrite1541, s1, "U4:") },
         { PROGRAM(turboread1571, s1, "U4:"), PROGRAM(turbowrite1571, s1, "U4:") },
@@ -34,9 +42,15 @@ static zb_result fast_start(zb_disk_transfer *r)
     zb_result result;
     int answer;
     zb_log("starting the fast %s in the drive", r->job == ZB_JOB_WRITE ? "writer" : "reader");
-    result = zb_drive_write_memory(r->drive, 0x0500, program.code, program.length);
-    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, 0x0700, program.serial, program.serial_length);
-    if (result == ZB_OK) result = zb_drive_command(r->drive, program.start, -1);
+    result = zb_drive_write_memory(r->drive, program.code_at, program.code, program.length);
+    if (result == ZB_OK) result = zb_drive_write_memory(r->drive, program.serial_at, program.serial, program.serial_length);
+    if (program.start) { if (result == ZB_OK) result = zb_drive_command(r->drive, program.start, -1); }
+    else {
+        /* Which of the two drives, then start it */
+        uint8_t unit = (uint8_t)r->drive->unit, start[5] = { 'M', '-', 'E', (uint8_t)program.code_at, (uint8_t)(program.code_at >> 8) };
+        if (result == ZB_OK) result = zb_drive_write_memory(r->drive, program.code_at + 3, &unit, 1);
+        if (result == ZB_OK) result = zb_drive_command(r->drive, start, 5);
+    }
     if (result != ZB_OK) return result;
     r->fast_running = true;
     answer = zb_bus_wait(adapter, ZB_WIRE_DATA, true, ZB_PATIENCE_SHORT_MS);
@@ -388,6 +402,7 @@ static bool can_be_fast(zb_disk_transfer *r)
     if (!r->allow_fast || r->drive->adapter->is_ieee488) return false;
     if (r->drive->family == ZB_FAMILY_157X) return zb_has_fast_1571(r);
     if (r->drive->family == ZB_FAMILY_1581) return true;
+    if (r->drive->is_msd) return !strcmp(r->format->extension, "d64");
     return r->drive->family == ZB_FAMILY_1541 && !strcmp(r->format->extension, "d64");
 }
 

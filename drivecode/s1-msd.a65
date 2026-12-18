@@ -1,0 +1,70 @@
+; ZoomBlaster: moves bytes the fast way with an MSD SD-1 or SD-2, the same
+; way as OpenCBM's s1.a65 by Michael Klein, so that the ZoomFloppy understands
+; them. Only the wires are different: the MSD's processor, a Rockwell 6511Q,
+; has the serial bus on its own ports.
+;   port A ($00), read:   bit 4 DATA, bit 5 CLOCK.  1 = released
+;   port C ($02), write:  bit 5 DATA, bit 4 CLOCK.  1 = released
+; The 6511Q is a 6502 with four extra instructions for single bits (rmb, smb,
+; bbr, bbs). Only those are used here, no other 65C02 instructions.
+
+	.setcpu "65C02"
+	*=$4d00
+
+BYTE	= $4df0		; the byte being sent or received
+LEVEL	= $4df1		; the DATA wire as last seen
+
+	jmp gbyte
+	jmp sbyte
+	smb4 $02	; ready: clock released, data pulled
+	rmb5 $02
+	rts
+	smb4 $02	; done: both released, as the DOS expects
+	smb5 $02
+	rts
+
+; Sends a. As s1.a65's sbyte: for each bit, CLOCK shows it, DATA is the
+; handshake.
+sbyte	sta BYTE
+	ldx #8
+sbit	lsr BYTE
+	bcc szero
+	rmb4 $02	; a 1: clock pulled
+	smb5 $02	; data released
+	bbs4 $00,*	; the ZoomFloppy pulls data: it has seen the bit
+	smb4 $02	; clock changes
+	jmp shalf
+szero	smb4 $02	; a 0: clock released
+	smb5 $02
+	bbs4 $00,*
+	rmb4 $02
+shalf	bbr4 $00,*	; data released again
+	smb4 $02	; clock released, data pulled
+	rmb5 $02
+	bbs5 $00,*	; the ZoomFloppy pulls clock
+	dex
+	bne sbit
+	rts
+
+; Takes a byte into a. As s1.a65's gbyte: the ZoomFloppy shows each bit on
+; DATA, CLOCK is the handshake.
+gbyte	ldx #8
+gbit	bbr5 $00,*	; wait for clock released
+	smb5 $02	; release data
+	lda $00
+	and #$10
+	sta LEVEL
+	cmp #$10	; carry = 1 if data is released, so pulled means 1
+	rol BYTE
+	rmb4 $02	; clock pulled
+gwait	lda $00		; wait until the data wire changes
+	and #$10
+	cmp LEVEL
+	beq gwait
+	smb4 $02	; clock released
+	bbs5 $00,*	; wait for clock pulled
+	rmb5 $02	; data pulled
+	dex
+	bne gbit
+	lda BYTE
+	eor #$ff	; pulled means 1
+	rts

@@ -22,6 +22,7 @@ typedef struct zb_drive {
     int unit;                      /* 0 or 1: which slot, in dual drives */
     zb_drive_family family;
     char model[64];
+    bool is_msd;                   /* MSD SD-1 or SD-2 */
     int units, sides;              /* drives in the box, sides it uses; 0: not known */
     unsigned rom_signature;
     char greeting[40];             /* how its DOS introduces itself, "" if not known */

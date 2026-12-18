@@ -1,0 +1,48 @@
+; ZoomBlaster: writes sectors from the PC with an MSD SD-1 or SD-2. Started
+; with M-E at $4800. Works like OpenCBM's turbowrite1541.a65 by Joe
+; Forster/STA, as seen from the PC: it takes a track, a sector and the 256
+; bytes, and answers with a status byte (0 = all right, or the DOS error
+; code). Track 0 ends it.
+; The disk is written by the DOS itself, through its job queue, with job 7
+; in buffer 7 ($4700).
+
+	.setcpu "65C02"
+	*=$4800
+
+GET	= $4d00
+SEND	= $4d03
+READY	= $4d06
+DONE	= $4d0b
+SLOT	= 7
+JOBS	= $4c00		; job codes; bit 7 set while waiting
+TRACKS	= $4c0c
+SECTORS	= $4c18
+
+	jmp main
+drive	.byte 0		; set by the PC: 0 or 1
+
+main	cli		; the DOS writes the disk in its interrupt
+	jsr READY
+next	jsr GET		; track
+	sta TRACKS+SLOT
+	jsr GET		; sector, also after track 0
+	sta SECTORS+SLOT
+	lda TRACKS+SLOT
+	beq finish
+	ldy #0
+take	jsr GET		; the 256 bytes (GET changes x, not y)
+	sta $4700,y
+	iny
+	bne take
+	lda #$90	; write
+	ora drive
+	sta JOBS+SLOT
+wait	lda JOBS+SLOT
+	bmi wait
+	cmp #2		; 0 and 1 mean it was written
+	bcs report
+	lda #0
+report	jsr SEND
+	jmp next
+finish	jsr DONE
+	rts
