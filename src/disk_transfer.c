@@ -158,13 +158,15 @@ static bool can_stream(zb_disk_transfer *r)
     return r->drive->fast_programs_fit > 0;
 }
 
-/* From one sector to the next queued. The controller reads them in the order
- * they come round anyway; ZB_IEEE_SKIP tries others. */
-static int stream_skip(void)
+/* From one sector to the next queued. The controller takes whichever comes
+ * round first anyway, but needs a few sectors between two jobs: measured on a
+ * real 8050, 3 is best for reading and 2 for writing. ZB_IEEE_SKIP tries others. */
+enum { READ_SKIP = 3, WRITE_SKIP = 2 };
+static int stream_skip(int usual)
 {
     const char *text = getenv("ZB_IEEE_SKIP");
     int skip = text ? atoi(text) : 0;
-    return skip >= 1 && skip <= 16 ? skip : 3;
+    return skip >= 1 && skip <= 16 ? skip : usual;
 }
 
 static zb_result stream_start(zb_disk_transfer *r, int skip)
@@ -227,7 +229,7 @@ static zb_result stream_disk(zb_disk_transfer *r)
 {
     zb_transport *transport = r->drive->adapter->transport;
     uint8_t record[IEEE_RECORD];
-    zb_result result = stream_start(r, stream_skip());
+    zb_result result = stream_start(r, stream_skip(READ_SKIP));
     for (int track = 1; result == ZB_OK && track <= r->format->tracks; track++) {
         int sectors = zb_format_sectors(r->format, track);
         bool seen[64] = { false };
@@ -258,6 +260,90 @@ static zb_result stream_disk(zb_disk_transfer *r)
     if (result == ZB_OK) r->fast_running = false;          /* it ended by itself after the last track */
     else if (stream_stop(r) != ZB_OK) r->drive->adapter->needs_recovery = true;
     return result;
+}
+
+/* Writing the whole disk: fastieeew.a65 takes the sectors one after the
+ * other and lets the controller write them, without the DOS's check after
+ * each one. At the end it says which jobs did not go well; reading the disk
+ * back is the real check. The ZoomFloppy holds back the last byte of each
+ * write until the next one, so the end mark is followed by a spare byte. */
+enum { IEEE_WRITE_RECORD = 2 + 256, IEEE_KEPT = 48, IEEE_REPORT = 2 + 3 * IEEE_KEPT, CODE_WRITE_PROTECTED = 8 };
+
+/* The program pulls NDAC as soon as it listens; until then the ZoomFloppy
+ * would find nobody there. */
+static zb_result stream_wait_for_listener(zb_disk_transfer *r)
+{
+    zb_transport *transport = r->drive->adapter->transport;
+    uint64_t give_up = transport->now_ms(transport) + ZB_PATIENCE_SHORT_MS;
+    for (;;) {
+        int lines = zb_bus_poll(r->drive->adapter);
+        if (lines < 0) return (zb_result)lines;
+        if (lines & 0x01) return ZB_OK;                         /* NDAC */
+        if (transport->now_ms(transport) >= give_up) return ZB_DRIVE_SILENT;
+        transport->sleep_ms(transport, 2);
+    }
+}
+
+static zb_result stream_write(zb_disk_transfer *r)
+{
+    zb_transport *transport = r->drive->adapter->transport;
+    uint8_t program[sizeof drivecode_fastieeew], start[5] = { 'M', '-', 'E', (uint8_t)IEEE_PROGRAM_AT, (uint8_t)(IEEE_PROGRAM_AT >> 8) };
+    uint8_t record[IEEE_WRITE_RECORD], report[IEEE_REPORT];
+    static const uint8_t end[2] = { 0, 0xff };
+    unsigned id_at = (r->drive->family == ZB_FAMILY_4040 ? 0x4340 : 0x4342) + 2u * (unsigned)r->drive->unit;
+    int skip = stream_skip(WRITE_SKIP), blocks = zb_format_blocks(r->format), got = 0;
+    zb_result result;
+    memcpy(program, drivecode_fastieeew, sizeof program);
+    program[3] = (uint8_t)r->drive->unit;
+    program[4] = (uint8_t)id_at; program[5] = (uint8_t)(id_at >> 8);
+    zb_log("starting the fast writer in the drive, %d sectors apart", skip);
+    result = zb_drive_write_memory(r->drive, IEEE_PROGRAM_AT, program, (int)sizeof program);
+    if (result == ZB_OK) result = zb_drive_command(r->drive, start, 5);
+    if (result == ZB_OK) { r->fast_running = true; result = stream_wait_for_listener(r); }
+    for (int track = 1; result == ZB_OK && track <= r->format->tracks; track++) {
+        int sectors = zb_format_sectors(r->format, track);
+        uint64_t began = transport->now_ms(transport);
+        /* 0, SKIP, 2*SKIP ... then 1, 1+SKIP ...: the jobs that wait are spread round the track */
+        for (int round = 0; result == ZB_OK && round < skip; round++) {
+            for (int sector = round; result == ZB_OK && sector < sectors; sector += skip) {
+                int block = zb_format_block(r->format, track, sector);
+                if (zb_cancel_now) { result = ZB_CANCELLED; break; }
+                record[0] = (uint8_t)track; record[1] = (uint8_t)sector;
+                memcpy(record + 2, r->data + 256 * (size_t)block, 256);
+                got = zb_bus_write(r->drive->adapter, false, false, record, IEEE_WRITE_RECORD, ZB_PATIENCE_DISK_MS);
+                if (got < 0) result = (zb_result)got;
+                else if (got != IEEE_WRITE_RECORD) result = ZB_DRIVE_SILENT;
+                else if (r->on_sector) r->on_sector(r, track, sector, ZB_SECTOR_OK);
+            }
+        }
+        if (result == ZB_OK) zb_log("track %d: %d ms", track, (int)(transport->now_ms(transport) - began));
+    }
+    if (result == ZB_OK) {
+        got = zb_bus_write(r->drive->adapter, false, false, end, 2, ZB_PATIENCE_DISK_MS);
+        result = got < 0 ? (zb_result)got : got == 2 ? ZB_OK : ZB_DRIVE_SILENT;
+    }
+    /* The answer comes when the last jobs are done. */
+    for (uint64_t give_up = transport->now_ms(transport) + ZB_PATIENCE_DISK_MS; result == ZB_OK; ) {
+        got = zb_bus_read(r->drive->adapter, report, IEEE_REPORT, ZB_PATIENCE_SHORT_MS);
+        if (got < 0) result = (zb_result)got;
+        else if (got == IEEE_REPORT) break;
+        else if (got > 0 || transport->now_ms(transport) >= give_up) result = ZB_DRIVE_SILENT;
+    }
+    if (result != ZB_OK) {
+        if (stream_stop(r) != ZB_OK) r->drive->adapter->needs_recovery = true;
+        return result;
+    }
+    r->fast_running = false;                               /* it ended by itself */
+    memset(r->codes, ZB_SECTOR_OK, (size_t)blocks);
+    zb_log("the fast writer says: %d jobs went wrong%s", report[0], report[1] ? ", and more" : "");
+    for (int i = 0; i < report[0] && i < IEEE_KEPT; i++) {
+        const uint8_t *entry = report + 2 + 3 * i;
+        if (entry[0] < 1 || entry[0] > r->format->tracks || entry[1] >= zb_format_sectors(r->format, entry[0])) continue;
+        r->codes[zb_format_block(r->format, entry[0], entry[1])] = entry[2] ? entry[2] : ZB_SECTOR_NOT_READY;
+        zb_log("%d/%d: the controller says %d", entry[0], entry[1], entry[2]);
+        if (entry[2] == CODE_WRITE_PROTECTED) r->write_protected = true;
+    }
+    return r->write_protected ? ZB_DRIVE_ERROR : ZB_OK;
 }
 
 /* ---- standard transfer: plain DOS commands, works on every drive ---- */
@@ -615,7 +701,7 @@ static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bo
     r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
     result = start_job(r, job, fast, first_time);
     if (result == ZB_OK && *fast && r->drive->adapter->is_ieee488) {
-        result = stream_disk(r);
+        result = job == ZB_JOB_WRITE ? stream_write(r) : stream_disk(r);
         if (!is_jam(result)) return result;
         /* What was read is kept; the rest at standard speed. */
         zb_log("JAM in the fast reader: %s", zb_result_text(result));
@@ -673,7 +759,7 @@ static int count_wrong(const zb_disk_transfer *r)
 
 zb_result zb_write_disk(zb_disk_transfer *r)
 {
-    bool fast = can_be_fast(r);
+    bool fast = can_be_fast(r) || can_stream(r);
     int first_wrong;
     zb_result result;
     start_transfer(r, fast);

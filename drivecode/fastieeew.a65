@@ -1,0 +1,304 @@
+; ZoomBlaster: writes a whole disk for the PC with an IEEE-488 drive that has
+; two processors (4040, 8050, 8250, SFD-1001). Started with M-E at $1100,
+; buffer 0 of the DOS, after the PC has set the bytes at $1103 to $1105.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; The other way round from fastieee.a65: the PC only writes, the drive only
+; listens, until the end. Each sector comes as track, sector and 256 bytes,
+; and goes into a free buffer, with a write job for the disk processor (a
+; job code at $1003+n, the disk ID, track and sector at $1021+8n). It writes
+; them in the order they come round. Nine jobs wait at once; while none of
+; the buffers is free, NRFD stays pulled and the PC waits.
+; Track 0 ends the sectors. Then the drive talks, once: how many jobs did not
+; say "fine" (at most 48 are kept), whether there were more, and for each:
+; track, sector, the job's answer. That is all; reading the disk back is the
+; real check. Without the DOS's own check after each sector, which costs a
+; turn of the disk, this is much faster.
+; After "write protect on" (8) nothing more is written; the rest is taken
+; and dropped, so the PC can finish.
+; ATN at any point ends the program: the PC wants the DOS back.
+;
+; The wires, as the DOS of these drives names them:
+;   $0200  data in, inverted
+;   $0202  data out, inverted
+;   $0280  bit 0 ATN acknowledge, bit 1 NDAC (1 = pulled), bit 2 NRFD
+;          (1 = released), bit 3 EOI and bit 4 DAV (0 = pulled); reading:
+;          bit 6 DAV (1 = released), bit 7 ATN (1 = the host pulls it)
+;   $0282  bit 6 NDAC and bit 7 NRFD (1 = released)
+; The handshakes are the DOS's own.
+
+	*=$1100
+IEEEDI	= $0200
+IEEEDO	= $0202
+PAD2	= $0280
+PBD2	= $0282
+JOBS	= $1003
+HEADERS	= $1021		; 8 bytes per buffer: ID, ID, track, sector
+BUFFERS	= 9
+KEPT	= 48
+PROTECTED = 8
+
+	jmp start
+; set by the PC
+drive	.byte 0		; $1103: 0 or 1
+idwhere	.word $4342	; $1104: where the DOS keeps this drive's disk ID
+
+; buffers 3 to 11; buffers 0 to 2 hold this program
+slots	.byte 3, 4, 5, 6, 7, 8, 9, 10, 11
+pages	.byte $20, $21, $22, $23, $30, $31, $32, $33, $40
+
+start	tsx
+	stx stack
+	sei
+	lda idwhere
+	sta id0+1
+	sta id1+1
+	lda idwhere+1
+	sta id0+2
+	sta id1+2
+	inc id1+1
+	bne id0
+	inc id1+2
+id0	lda $4342
+	sta id
+id1	lda $4343
+	sta id+1
+	lda #$ff
+	sta IEEEDO
+	lda PAD2
+	and #$f8	; ATN not acknowledged, NRFD pulled until it really listens
+	ora #$1a	; NDAC pulled: here is a listener; EOI and DAV released
+	sta PAD2
+	lda #0
+	sta failed
+	sta more
+	sta protect
+	ldx #BUFFERS-1
+free	sta busy,x
+	dex
+	bpl free
+
+; ---- one sector from the PC ----
+record	jsr get
+	bne gottrack
+	jmp finished	; track 0
+gottrack
+	sta track
+	jsr get
+	sta sector
+	jsr freebuffer
+	stx at
+	lda pages,x
+	sta store+2
+	ldy #0
+loop	lda PAD2
+	ora #$04	; NRFD released: ready
+	sta PAD2
+wait	bit PAD2	; DAV pulled: there is a byte
+	bmi abortjump
+	bvs wait
+	and #$fb	; NRFD pulled
+	sta PAD2
+	lda IEEEDI
+	eor #$ff
+store	sta $2000,y	; the page is changed above
+	lda PAD2
+	and #$fd	; NDAC released: taken
+	sta PAD2
+gone	bit PAD2	; DAV released
+	bmi abortjump
+	bvc gone
+	ora #$02	; NDAC pulled
+	sta PAD2
+	iny
+	bne loop
+	ldx at
+	lda protect	; nothing more is written
+	bne record
+	lda #1
+	sta busy,x
+	lda track
+	sta btrack,x
+	lda sector
+	sta bsector,x
+	lda slots,x
+	asl
+	asl
+	asl
+	tay
+	lda id
+	sta HEADERS,y
+	lda id+1
+	sta HEADERS+1,y
+	lda track
+	sta HEADERS+2,y
+	lda sector
+	sta HEADERS+3,y
+	ldy slots,x
+	lda #$90	; write
+	ora drive
+	sta JOBS,y
+	jmp record
+abortjump
+	jmp abort
+
+; ---- all sectors are in: wait for the last jobs, then tell ----
+finished
+	ldx #BUFFERS-1
+last	lda busy,x
+	beq last2
+	ldy slots,x
+last1	bit PAD2
+	bmi abortjump
+	lda JOBS,y
+	bmi last1
+	jsr result
+last2	dex
+	bpl last
+	lda PAD2	; listener no longer: NDAC and NRFD released
+	and #$fd
+	ora #$04
+	sta PAD2
+talk	bit PAD2	; wait until the PC listens: it pulls NDAC
+	bmi abort
+	bit PBD2
+	bvs talk
+	lda failed
+	jsr send
+	lda more
+	jsr send
+	ldy #0
+tell	sty at
+	lda kept,y
+	jsr send
+	ldy at
+	iny
+	cpy #KEPT*3
+	bne tell
+
+; ---- back to the DOS ----
+abort
+finish	ldx stack
+	txs
+	lda #$ff
+	sta IEEEDO
+	lda PAD2
+	and #$fc	; NDAC released, ATN not acknowledged
+	ora #$1c	; NRFD, EOI and DAV released
+	sta PAD2
+	cli
+	rts
+
+; ---- freebuffer: X = a buffer without a job, waiting for one if need be ----
+freebuffer
+	ldx #BUFFERS-1
+free1	lda busy,x
+	beq free3
+	ldy slots,x
+	lda JOBS,y
+	bpl free2
+	dex
+	bpl free1
+	bit PAD2
+	bpl freebuffer
+	bmi abort
+free2	jsr result
+free3	rts
+
+; ---- result: the job of buffer X is done; keep what it said if not fine ----
+result	lda #0
+	sta busy,x
+	ldy slots,x
+	lda JOBS,y
+	cmp #1
+	beq result2
+	cmp #PROTECTED
+	bne result1
+	sta protect
+result1	pha
+	lda failed
+	cmp #KEPT
+	bcc result3
+	pla
+	inc more
+result2	rts
+result3	sta offset	; failed * 3
+	asl
+	adc offset
+	tay
+	lda btrack,x
+	sta kept,y
+	lda bsector,x
+	sta kept+1,y
+	pla
+	sta kept+2,y
+	inc failed
+	rts
+
+abort2	jmp abort
+
+; ---- one byte to the PC ----
+send	eor #$ff
+	tax
+send1	bit PBD2	; NRFD released
+	bmi send2
+	bit PAD2
+	bpl send1
+	bmi abort2
+send2	stx IEEEDO
+	lda PAD2
+	and #$ef	; DAV pulled
+	sta PAD2
+send3	bit PBD2	; taken
+	bvs send4
+	bit PAD2
+	bpl send3
+	bmi abort2
+send4	ora #$10
+	sta PAD2
+send5	bit PBD2	; NDAC pulled again
+	bvc send6
+	bit PAD2
+	bpl send5
+	bmi abort2
+send6	rts
+
+; ---- one byte from the PC ----
+get	lda PAD2
+	ora #$06	; NDAC pulled, NRFD released: ready
+	sta PAD2
+get1	bit PAD2	; DAV pulled: there is a byte
+	bmi abort2
+	bvs get1
+	lda PAD2
+	and #$fb	; NRFD pulled
+	sta PAD2
+	lda IEEEDI
+	eor #$ff
+	tax
+	lda PAD2
+	and #$fd	; NDAC released: taken
+	sta PAD2
+get2	bit PAD2	; DAV released
+	bmi abort2
+	bvc get2
+	lda PAD2
+	ora #$02	; NDAC pulled
+	sta PAD2
+	txa
+	rts
+
+stack	.byte 0
+id	.byte 0, 0
+track	.byte 0
+sector	.byte 0
+at	.byte 0
+failed	.byte 0
+more	.byte 0
+protect	.byte 0
+offset	.byte 0
+busy	.res BUFFERS
+btrack	.res BUFFERS
+bsector	.res BUFFERS
+kept	.res KEPT*3

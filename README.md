@@ -37,12 +37,14 @@ These times were measured with real drives, for a **whole disk**:
 
 It works with JiffyDOS in the drive too: the 1581 was measured with it.
 
-The 8050 and the early 4040 (the one with DOS 2.0) have an IEEE-488 connector, and a second processor that does the reading. For them ZoomBlaster puts a program into the drive that keeps that processor busy and sends each sector as soon as it is read. This is used for reading whole disks, and for checking a disk after writing one:
+The 8050 and the early 4040 (the one with DOS 2.0) have an IEEE-488 connector, and a second processor that does the reading. For them ZoomBlaster puts programs into the drive that keep that processor busy, so it reads and writes the sectors in the order they come round. This is used for reading and writing whole disks:
 
-| Drive | Reading, normal speed | Reading with ZoomBlaster |
-|---|---|---|
-| 8050 | 4:35 | **0:57** |
-| 4040 with DOS 2.0 | 1:35 | **0:25** |
+| Drive | Reading, normal speed | Reading with ZoomBlaster | Writing and checking, normal speed | Writing and checking with ZoomBlaster |
+|---|---|---|---|---|
+| 8050 | 4:35 | **0:57** | 17:10 | **2:39** |
+| 4040 with DOS 2.0 | 1:35 | **0:25** | 5:58 | **1:31** |
+
+When writing, the drive's DOS normally reads every sector back straight away, which costs a turn of the disk each time. ZoomBlaster leaves that out and reads the whole disk back at the end instead. Sectors that did not come out right are written again the normal way.
 
 With other IEEE-488 drives, such as the SFD-1001, ZoomBlaster reads at normal speed, and finds the best order to read the sectors by itself.
 
@@ -55,7 +57,7 @@ Most of these programs come from OpenCBM. The ones for whole 1581 disks, for the
 | | What | In ZoomBlaster | In OpenCBM |
 |---|---|---|---|
 | **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
-| **New** | Fast copying of whole 8050 and 4040 disks | Reads an 8050 disk in under a minute, and a 4040 disk in 25 seconds | Normal speed only |
+| **New** | Fast copying of whole 8050 and 4040 disks | Reads an 8050 disk in under a minute, and writes and checks one in under 3 minutes | Normal speed only |
 | **New** | Fast copying of whole 1581 disks | Works, and reads a disk in 5 and a half minutes | Reported as not working ([#89](https://github.com/OpenCBM/OpenCBM/issues/89)) |
 | **New** | Finding your drive | If only one is connected, no device number is needed | Always needs the number |
 | **New** | REL files | Reads and writes them, with their record length and index | Does not know them |

@@ -542,7 +542,7 @@ static bool read_job(const drive_ieee *d, int slot, int *track, int *sector, int
 {
     uint8_t job = d->memory[0x1003 + slot];
     const uint8_t *header = d->memory + 0x1021 + 8 * slot;
-    if ((job & 0xf0) != 0x80) return false;
+    if ((job & 0xf0) != 0x80 && (job & 0xf0) != 0x90) return false;
     *track = header[2]; *sector = header[3]; *drive = job & 1;
     return true;
 }
@@ -594,6 +594,17 @@ static void run_controller(drive_ieee *d)
         if (error == 14) error = 1;
         if (d->freeze_at_block && ++d->blocks_read >= d->freeze_at_block) { d->frozen = true; d->freeze_at_block = 0; return; }
         start = d->now_us - d->now_us % 200000 + (passing + (uint64_t)best + 2) * sector_us;
+        if ((d->memory[0x1003 + chosen] & 0xf0) == 0x90) {
+            /* Writing. No check afterwards: a spot that cannot hold data (7)
+             * or fails silently (14) says "fine" anyway. */
+            if (d->write_protected) { d->controller_answer = 8; d->controller_done_us = d->now_us + 20000; return; }
+            if (error == 2 || error == 3) { d->controller_answer = (uint8_t)error; d->controller_done_us = d->now_us + 400000; return; }
+            d->controller_done_us = start + sector_us - 800;
+            if (error != 7 && error != 14 && d->errors[drive] && d->errors[drive][block] == 14) error = 14;
+            if (error != 7 && error != 14) memcpy(d->image[drive] + 256 * (size_t)block, d->memory + buffer_pages[chosen] * 256, 256);
+            d->controller_answer = 1;
+            return;
+        }
         if (error == 1 || error == 5) {
             d->controller_done_us = start + sector_us - 800;
             memcpy(d->memory + buffer_pages[chosen] * 256, d->image[drive] + 256 * (size_t)block, 256);
