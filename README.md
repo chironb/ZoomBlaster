@@ -43,7 +43,7 @@ The 8050, 8250, SFD-1001 and the early 4040 (the one with DOS 2.0) have an IEEE-
 |---|---|---|---|---|
 | 8050 | 4:35 | **0:57** | 17:10 | **2:39** |
 | 4040 with DOS 2.0 | 1:35 | **0:25** | 5:58 | **1:31** |
-| SFD-1001, both sides | 9:06 | **1:55** | not measured | **5:00** |
+| SFD-1001, both sides | 9:06 | **1:55** | about 34:00 (estimated) | **5:00** |
 
 When writing, the drive's DOS normally reads every sector back straight away, which costs a turn of the disk each time. ZoomBlaster leaves that out and reads the whole disk back at the end instead. Sectors that did not come out right are written again the normal way.
 
