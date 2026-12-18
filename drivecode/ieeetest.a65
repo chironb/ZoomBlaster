@@ -1,0 +1,66 @@
+; ZoomBlaster: measures how fast an IEEE-488 drive (2040, 3040, 4040, 8050,
+; 8250, SFD-1001) can send bytes to the ZoomFloppy when the drive's processor
+; does the talking itself, without the DOS. Started with M-E at $1100, a
+; buffer of the DOS. Sends PAGES pages of the drive's ROM, from SOURCE, the
+; last byte with EOI, then returns to the DOS. Nothing on the disk is touched.
+;
+; The wires, as the DOS of these drives names them:
+;   $0202  data out, inverted
+;   $0280  bit 0 ATN acknowledge, bit 1 NDAC (1 = pulled), bit 2 NRFD
+;          (1 = released), bit 3 EOI and bit 4 DAV (0 = pulled), bit 7 ATN
+;          (1 = the host pulls it)
+;   $0282  bit 6 NDAC and bit 7 NRFD (1 = released)
+; The handshake is the DOS's own (TALK in its IEEE code), without its search
+; for the next byte.
+
+	*=$1100
+IEEEDO	= $0202
+PAD2	= $0280
+PBD2	= $0282
+
+	jmp start
+pages	.byte 16	; changed by ZoomBlaster
+start	sei
+	lda PAD2
+	and #$fc	; NDAC released, ATN not acknowledged
+	ora #$1c	; NRFD, EOI and DAV released
+	sta PAD2
+	ldx pages
+	ldy #0
+wait	bit PAD2	; until the ZoomFloppy listens: it pulls NDAC
+	bmi abort	; ATN instead: the host wants something else
+	bit PBD2
+	bvs wait
+loop	bit PBD2	; NRFD released: the listener is ready
+	bmi send
+	bit PAD2
+	bpl loop
+	bmi abort
+send
+source	lda $c000,y	; the page is changed by ZoomBlaster
+	eor #$ff
+	sta IEEEDO
+	lda #$ef	; DAV
+	cpx #1
+	bne notlast
+	cpy #$ff
+	bne notlast
+	lda #$e7	; DAV and EOI: the last byte
+notlast	and PAD2
+	sta PAD2
+taken	bit PBD2	; NDAC released: the byte was taken
+	bvc taken
+	lda PAD2
+	ora #$18	; DAV and EOI released
+	sta PAD2
+ready	bit PBD2	; NDAC pulled again
+	bvs ready
+	iny
+	bne loop
+	inc source+2
+	dex
+	bne loop
+abort	lda #$ff
+	sta IEEEDO
+	cli
+	rts

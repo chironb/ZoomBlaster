@@ -378,6 +378,57 @@ static int msd_test(zb_drive *drive)
     return wrong ? EXIT_FAILED : EXIT_PERFECT;
 }
 
+/* How fast can an IEEE-488 drive send, when its own processor talks without
+ * the DOS? Sends part of its ROM that way, then reads the same part the
+ * DOS's way to check it and to compare the speeds. */
+static int ieee_test(zb_drive *drive)
+{
+    enum { AT = 0x1100, PAGES = 16, LENGTH = PAGES * 256 };
+    zb_adapter *adapter = drive->adapter;
+    zb_transport *transport = adapter->transport;
+    static uint8_t got[LENGTH], rom[LENGTH];
+    uint8_t program[sizeof drivecode_ieeetest];
+    uint8_t start[5] = { 'M', '-', 'E', AT & 0xff, AT >> 8 };
+    unsigned from;
+    uint64_t began;
+    int answer, status, fast_ms, dos_ms, source = -1;
+    zb_result result;
+    switch (drive->family) {
+    case ZB_FAMILY_2040: from = 0xe000; break;
+    case ZB_FAMILY_4040: from = strstr(drive->model, "2.7") ? 0xc000 : 0xd000; break;
+    case ZB_FAMILY_8050: case ZB_FAMILY_8250: from = 0xc000; break;
+    default: fputs("This test is only for the 2040, 3040, 4040, 8050, 8250 and SFD-1001.\n", stderr); return EXIT_USAGE;
+    }
+    if (!adapter->is_ieee488) { fputs("This test needs the drive on IEEE-488.\n", stderr); return EXIT_USAGE; }
+    memcpy(program, drivecode_ieeetest, sizeof program);
+    for (int i = 0; i + 2 < (int)sizeof program; i++) if (program[i] == 0xb9 && program[i + 1] == 0x00 && program[i + 2] == 0xc0) source = i + 2;
+    if (source < 0) { fputs("The test program is broken.\n", stderr); return EXIT_FAILED; }
+    program[3] = PAGES;
+    program[source] = (uint8_t)(from >> 8);
+    printf("Sending the test program, which sends %d bytes of the ROM from %04X\n", LENGTH, from);
+    result = zb_drive_write_memory(drive, AT, program, (int)sizeof program);
+    if (result == ZB_OK) result = zb_drive_command(drive, start, 5);
+    if (result != ZB_OK) return stopped(drive, result);
+    began = transport->now_ms(transport);
+    answer = zb_bus_read(adapter, got, LENGTH, ZB_PATIENCE_SHORT_MS);
+    fast_ms = (int)(transport->now_ms(transport) - began);
+    printf("Received %d bytes in %d ms\n", answer < 0 ? 0 : answer, fast_ms);
+    if (answer != LENGTH) { adapter->needs_recovery = true; return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    status = zb_drive_status(drive, ZB_PATIENCE_SHORT_MS);
+    if (status < 0) { puts("The drive did not answer afterwards."); return stopped(drive, (zb_result)status); }
+    printf("Afterwards the drive says: %s\n", drive->status_text);
+    puts("Reading the same bytes the DOS's way, to check them");
+    began = transport->now_ms(transport);
+    result = zb_drive_read_memory(drive, from, rom, LENGTH);
+    dos_ms = (int)(transport->now_ms(transport) - began);
+    if (result != ZB_OK) return stopped(drive, result);
+    if (compare("The bytes", got, rom, LENGTH)) { puts("\nThe test FAILED."); return EXIT_FAILED; }
+    printf("\nWithout the DOS: %d bytes per second (%.1f ms for 256 bytes)\n", fast_ms ? LENGTH * 1000 / fast_ms : 0, fast_ms * 256.0 / LENGTH);
+    printf("The DOS's way:   %d bytes per second (%.1f ms for 256 bytes)\n", dos_ms ? LENGTH * 1000 / dos_ms : 0, dos_ms * 256.0 / LENGTH);
+    puts("The test passed.");
+    return EXIT_PERFECT;
+}
+
 static int do_work(zb_adapter *adapter, const void *work_options)
 {
     const options *o = work_options;
@@ -394,12 +445,13 @@ static int do_work(zb_adapter *adapter, const void *work_options)
     if (!strcmp(verb, "validate")) return validate(&drive, o);
     if (!strcmp(verb, "set-device")) return set_device(adapter, &drive, o);
     if (!strcmp(verb, "msd-test")) return msd_test(&drive);
+    if (!strcmp(verb, "ieee-test")) return ieee_test(&drive);
     return read_memory(&drive, o);
 }
 
 int main(int count, char **words)
 {
-    static const char *const verbs[] = { "detect", "reset", "status", "info", "command", "validate", "set-device", "read-memory", "msd-test" };
+    static const char *const verbs[] = { "detect", "reset", "status", "info", "command", "validate", "set-device", "read-memory", "msd-test", "ieee-test" };
     options o = { 0 };
     char log_name[64];
     const char *verb;

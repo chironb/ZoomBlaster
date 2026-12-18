@@ -35,9 +35,18 @@ These times were measured with real drives, for a **whole disk**:
 | Reading files | yes | yes | yes | yes |
 | Writing files | yes | yes | yes | yes |
 
-It works with JiffyDOS in the drive too: the 1581 was measured with it. Drives with an IEEE-488 connector, such as the SFD-1001, do not need this. ZoomBlaster finds the best order to read their sectors by itself.
+It works with JiffyDOS in the drive too: the 1581 was measured with it.
 
-Most of these programs come from OpenCBM. The ones for whole 1581 disks and for the MSD are new. See [CREDITS.md](CREDITS.md).
+The 8050 and the early 4040 (the one with DOS 2.0) have an IEEE-488 connector, and a second processor that does the reading. For them ZoomBlaster puts a program into the drive that keeps that processor busy and sends each sector as soon as it is read. This is used for reading whole disks, and for checking a disk after writing one:
+
+| Drive | Reading, normal speed | Reading with ZoomBlaster |
+|---|---|---|
+| 8050 | 4:35 | **0:57** |
+| 4040 with DOS 2.0 | 1:35 | **0:25** |
+
+With other IEEE-488 drives, such as the SFD-1001, ZoomBlaster reads at normal speed, and finds the best order to read the sectors by itself.
+
+Most of these programs come from OpenCBM. The ones for whole 1581 disks, for the MSD and for the 8050 and 4040 are new. See [CREDITS.md](CREDITS.md).
 
 ## What ZoomBlaster does that OpenCBM does not
 
@@ -46,6 +55,7 @@ Most of these programs come from OpenCBM. The ones for whole 1581 disks and for 
 | | What | In ZoomBlaster | In OpenCBM |
 |---|---|---|---|
 | **New** | Naming your drive | Says exactly which model it is, if it has one or two drives, and the version of its ROM chips, with Commodore's part numbers. Tells an 8050, an 8250 and an SFD-1001 apart, without a disk | Has one name for several models, such as "1540 or 1541" |
+| **New** | Fast copying of whole 8050 and 4040 disks | Reads an 8050 disk in under a minute, and a 4040 disk in 25 seconds | Normal speed only |
 | **New** | Fast copying of whole 1581 disks | Works, and reads a disk in 5 and a half minutes | Reported as not working ([#89](https://github.com/OpenCBM/OpenCBM/issues/89)) |
 | **New** | Finding your drive | If only one is connected, no device number is needed | Always needs the number |
 | **New** | REL files | Reads and writes them, with their record length and index | Does not know them |
@@ -120,7 +130,7 @@ Add `--help` to see all options, for example `.\image --help`. `/?` works too.
 | `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
 | `drive detect`, `drive reset` | The same as with `image` | |
 
-**Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031, 4040 (an early one with DOS 2.0) and SFD-1001 have been tested with real drives. The 8050 and 8250 have only been tested with simulated ones. The 1540, 1541C, 1570, MSD SD-1, 2040 and 3040 should work, but nobody has tried them yet.
+**Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031, 4040 (an early one with DOS 2.0), 8050 and SFD-1001 have been tested with real drives. The 8250 has only been tested with a simulated one. The 1540, 1541C, 1570, MSD SD-1, 2040 and 3040 should work, but nobody has tried them yet.
 
 **The MSD on IEEE-488.** The MSD SD-1 and SD-2 also have an IEEE-488 port, but with the ZoomFloppy it does not work reliably yet: the drive often stops in the middle of an answer, and ZoomBlaster has to reset it. Connect an MSD with a serial (IEC) cable instead. ZoomBlaster warns you if it finds one on IEEE-488.
 

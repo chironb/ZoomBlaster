@@ -302,10 +302,12 @@ typedef struct display { char row[64]; int track; bool live; int bad; } display;
 static display screen;
 
 /* IEEE-488 drives are read and written at their own pace, which ZoomBlaster
- * measures on the first tracks. Say so, so a slow start is not a worry. */
-static void explain_tuning(const zb_adapter *adapter)
+ * measures on the first tracks. Say so, so a slow start is not a worry. The
+ * 8050 and the early 4040 read fast instead, with a program of ZoomBlaster's
+ * in the drive. */
+static void explain_tuning(const zb_adapter *adapter, bool tuned)
 {
-    if (adapter->is_ieee488) puts("ZoomBlaster finds the best pace for this drive on the first few tracks, so those go a little slower.");
+    if (adapter->is_ieee488 && tuned) puts("ZoomBlaster finds the best pace for this drive on the first few tracks, so those go a little slower.");
 }
 
 static void finish_row(void) { if (screen.track) { if (screen.live) printf("\rTrack %3d  %s", screen.track, screen.row); else printf("Track %3d  %s", screen.track, screen.row); putchar('\n'); fflush(stdout); } screen.track = 0; }
@@ -381,7 +383,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
     screen.live = zb_system_is_screen() && !o->common.verbose;
 
     printf("Device %d: %s\nReading a %s into %s\n", drive.device, drive.model, format->description, o->filename);
-    explain_tuning(adapter);
+    explain_tuning(adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_4040) || !reader.allow_fast);
     fflush(stdout);
     started = adapter->transport->now_ms(adapter->transport);
     result = zb_read_disk(&reader);
@@ -478,7 +480,7 @@ static int write_disk(zb_adapter *adapter, const options *o)
     }
     printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", drive.device, drive.model, o->filename, format->description, name, id);
     if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
-    explain_tuning(drive.adapter);
+    explain_tuning(drive.adapter, true);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) goto done;
     exit_code = EXIT_FAILED;

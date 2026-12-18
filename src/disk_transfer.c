@@ -5,11 +5,13 @@
 #include "drivecode_1541.h"
 #include "log.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { MAX_JAMS_PER_SECTOR = 2, MAX_JAMS_IN_A_ROW = 4, MAX_NO_SHOWS = 2, DRIVE_RESTART_MS = 15000 };
 enum { DATA_CHANNEL = 2, CODE_ID_MISMATCH = 11, CODE_NO_SYNC = 3, CODE_MISMATCH = 7, CODE_PROTECTED = 8, DEAD_TRACK_PROBES = 3 };
 
+static zb_result stream_stop(zb_disk_transfer *r);
 static void notice(zb_disk_transfer *r, const char *text) { zb_log("%s", text); if (r->on_notice) r->on_notice(r, text); }
 
 /* ---- fast transfer: a small program running inside the drive ----
@@ -92,6 +94,7 @@ static zb_result fast_stop(zb_disk_transfer *r)
     uint8_t zero = 0;
     int result;
     if (!r->fast_running) return ZB_OK;
+    if (adapter->is_ieee488) return stream_stop(r);
     r->fast_running = false;
     result = zb_fast_write(adapter, &zero, 1, ZB_PATIENCE_SHORT_MS);
     for (int bit = 7; result >= 0 && bit >= 0; bit--) {
@@ -104,6 +107,157 @@ static zb_result fast_stop(zb_disk_transfer *r)
     }
     zb_log("fast program finished: %s", result < 0 ? zb_result_text((zb_result)result) : "OK");
     return result < 0 ? (zb_result)result : ZB_OK;
+}
+
+/* ---- fast reading with IEEE-488 drives that have a disk controller ----
+ * fastieee.a65 runs in the drive and sends the whole disk, track after track,
+ * while the controller keeps reading the next sectors. The ZoomFloppy cannot
+ * write to the bus right after reading from it, so the program gets all it
+ * needs before it starts, and then only talks. */
+enum { IEEE_RECORD = 3 + 256, IEEE_PROGRAM_AT = 0x1100, IEEE_ZONES = 8 };
+
+/* Where the bytes that fastieee.a65 relies on are in the 8050's DOS 2.5 and
+ * the early 4040's DOS 2.0: the buffers, the job queue, the headers with the
+ * disk ID, and the wires. Other DOS versions read at standard speed. */
+typedef struct rom_bytes { uint16_t address; uint8_t length; uint8_t bytes[16]; } rom_bytes;
+static const rom_bytes dos_2_5[] = {
+    { 0xd804, 12, { 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40 } },
+    { 0xd88f, 13, { 0xa6, 0xab, 0x68, 0x8d, 0x3e, 0x43, 0x9d, 0x03, 0x10, 0x9d, 0x50, 0x43, 0x60 } },
+    { 0xd9dc, 16, { 0x0a, 0x0a, 0x0a, 0xa8, 0xa5, 0x13, 0x99, 0x23, 0x10, 0xa5, 0x14, 0x99, 0x24, 0x10, 0xa5, 0x12 } },
+    { 0xd9ec, 15, { 0x0a, 0xaa, 0xbd, 0x42, 0x43, 0x99, 0x21, 0x10, 0xbd, 0x43, 0x43, 0x99, 0x22, 0x10, 0x60 } },
+    { 0xf44d, 12, { 0x2c, 0x82, 0x02, 0x10, 0xfb, 0xb5, 0xbf, 0x49, 0xff, 0x8d, 0x02, 0x02 } },
+};
+static const rom_bytes dos_2_0[] = {
+    { 0xf100, 11, { 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40 } },
+    { 0xef1d, 5, { 0xa9, 0x00, 0x9d, 0x03, 0x10 } },
+    { 0xec97, 16, { 0x0a, 0x0a, 0x0a, 0xa8, 0xa5, 0x13, 0x99, 0x23, 0x10, 0xa5, 0x14, 0x99, 0x24, 0x10, 0xa5, 0x12 } },
+    { 0xeca7, 15, { 0x0a, 0xaa, 0xbd, 0x40, 0x43, 0x99, 0x21, 0x10, 0xbd, 0x41, 0x43, 0x99, 0x22, 0x10, 0x60 } },
+    { 0xd66c, 12, { 0x2c, 0x82, 0x02, 0x10, 0xfb, 0xb5, 0xb5, 0x49, 0xff, 0x8d, 0x02, 0x02 } },
+};
+
+static bool has_rom_bytes(zb_drive *drive, const rom_bytes *list, size_t count)
+{
+    uint8_t found[16];
+    for (size_t i = 0; i < count; i++) {
+        if (zb_drive_read_memory(drive, list[i].address, found, list[i].length) != ZB_OK || memcmp(found, list[i].bytes, list[i].length)) {
+            zb_log("the ROM is different at %04x, so no fast transfer", list[i].address);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The 8050 and the early 4040 so far. */
+static bool can_stream(zb_disk_transfer *r)
+{
+    bool is_8050 = r->drive->family == ZB_FAMILY_8050;
+    if (!r->allow_fast || !r->drive->adapter->is_ieee488 || (!is_8050 && r->drive->family != ZB_FAMILY_4040)) return false;
+    if (!r->drive->fast_programs_fit)
+        r->drive->fast_programs_fit = (is_8050 ? has_rom_bytes(r->drive, dos_2_5, sizeof dos_2_5 / sizeof dos_2_5[0])
+                                               : has_rom_bytes(r->drive, dos_2_0, sizeof dos_2_0 / sizeof dos_2_0[0])) ? 1 : -1;
+    return r->drive->fast_programs_fit > 0;
+}
+
+/* From one sector to the next queued. The controller reads them in the order
+ * they come round anyway; ZB_IEEE_SKIP tries others. */
+static int stream_skip(void)
+{
+    const char *text = getenv("ZB_IEEE_SKIP");
+    int skip = text ? atoi(text) : 0;
+    return skip >= 1 && skip <= 16 ? skip : 3;
+}
+
+static zb_result stream_start(zb_disk_transfer *r, int skip)
+{
+    uint8_t program[sizeof drivecode_fastieee], start[5] = { 'M', '-', 'E', (uint8_t)IEEE_PROGRAM_AT, (uint8_t)(IEEE_PROGRAM_AT >> 8) };
+    unsigned id_at = (r->drive->family == ZB_FAMILY_4040 ? 0x4340 : 0x4342) + 2u * (unsigned)r->drive->unit;
+    int zones = 0;
+    zb_result result;
+    memcpy(program, drivecode_fastieee, sizeof program);
+    program[3] = (uint8_t)r->drive->unit;
+    program[4] = (uint8_t)id_at; program[5] = (uint8_t)(id_at >> 8);
+    program[6] = 1; program[7] = (uint8_t)r->format->tracks;
+    program[8] = (uint8_t)skip;
+    memset(program + 9, 0, 2 * IEEE_ZONES);
+    for (int track = 1; track <= r->format->tracks; track++) {
+        int sectors = zb_format_sectors(r->format, track);
+        if (track < r->format->tracks && zb_format_sectors(r->format, track + 1) == sectors) continue;
+        if (zones == IEEE_ZONES) return ZB_DRIVE_ERROR;
+        program[9 + 2 * zones] = (uint8_t)track; program[10 + 2 * zones] = (uint8_t)sectors;
+        zones++;
+    }
+    zb_log("starting the fast reader in the drive, %d sectors apart", skip);
+    result = zb_drive_write_memory(r->drive, IEEE_PROGRAM_AT, program, (int)sizeof program);
+    if (result == ZB_OK) result = zb_drive_command(r->drive, start, 5);
+    if (result == ZB_OK) r->fast_running = true;
+    return result;
+}
+
+/* ATN tells the program to stop; UNTALK is harmless to the DOS. */
+static zb_result stream_stop(zb_disk_transfer *r)
+{
+    static const uint8_t untalk = 0x5f;
+    int result;
+    if (!r->fast_running) return ZB_OK;
+    r->fast_running = false;
+    result = zb_bus_write(r->drive->adapter, true, false, &untalk, 1, ZB_PATIENCE_SHORT_MS);
+    zb_log("fast reader stopped: %s", result < 0 ? zb_result_text((zb_result)result) : "OK");
+    return result < 0 ? (zb_result)result : ZB_OK;
+}
+
+/* One sector as the program sends it. The ZoomFloppy gives up after about a
+ * second without a byte; then nothing was taken, and it can simply wait again. */
+static zb_result stream_record(zb_disk_transfer *r, uint8_t *record)
+{
+    zb_transport *transport = r->drive->adapter->transport;
+    uint64_t started = transport->now_ms(transport);
+    for (;;) {
+        int got = zb_bus_read(r->drive->adapter, record, IEEE_RECORD, ZB_PATIENCE_SHORT_MS);
+        if (got < 0) return (zb_result)got;
+        if (got == IEEE_RECORD) return ZB_OK;
+        if (got > 0) { zb_log("only %d bytes of a sector came", got); return ZB_DRIVE_SILENT; }
+        if (zb_cancel_now) return ZB_CANCELLED;
+        if (transport->now_ms(transport) - started > ZB_PATIENCE_DISK_MS) return ZB_DRIVE_SILENT;
+    }
+}
+
+/* Reads or compares the whole disk. Sectors not reached stay unread. Each
+ * track comes whole, its sectors in the order the drive read them. */
+static zb_result stream_disk(zb_disk_transfer *r)
+{
+    zb_transport *transport = r->drive->adapter->transport;
+    uint8_t record[IEEE_RECORD];
+    zb_result result = stream_start(r, stream_skip());
+    for (int track = 1; result == ZB_OK && track <= r->format->tracks; track++) {
+        int sectors = zb_format_sectors(r->format, track);
+        bool seen[64] = { false };
+        uint64_t began = transport->now_ms(transport);
+        for (int i = 0; result == ZB_OK && i < sectors; i++) {
+            int sector, block, code;
+            if (zb_cancel_now) { result = ZB_CANCELLED; break; }
+            result = stream_record(r, record);
+            if (result != ZB_OK) break;
+            sector = record[1];
+            if (record[0] != track || sector >= sectors || seen[sector]) {
+                zb_log("expected a sector of track %d, the drive sent %d/%d", track, record[0], sector);
+                result = ZB_DRIVE_SILENT; break;
+            }
+            seen[sector] = true;
+            block = zb_format_block(r->format, track, sector);
+            code = record[2];
+            if (code == ZB_SECTOR_OK && r->job == ZB_JOB_READ) memcpy(r->data + 256 * (size_t)block, record + 3, 256);
+            else if (code == ZB_SECTOR_OK && memcmp(r->data + 256 * (size_t)block, record + 3, 256)) {
+                zb_log("%d/%d: reads fine, but is not what was written", track, sector);
+                code = CODE_MISMATCH;
+            } else if (code != ZB_SECTOR_OK) zb_log("%d/%d: the controller says %d", track, sector, code);
+            r->codes[block] = (uint8_t)(code ? code : ZB_SECTOR_NOT_READY);
+            if (r->on_sector) r->on_sector(r, track, sector, r->codes[block]);
+        }
+        if (result == ZB_OK) zb_log("track %d: %d ms", track, (int)(transport->now_ms(transport) - began));
+    }
+    if (result == ZB_OK) r->fast_running = false;          /* it ended by itself after the last track */
+    else if (stream_stop(r) != ZB_OK) r->drive->adapter->needs_recovery = true;
+    return result;
 }
 
 /* ---- standard transfer: plain DOS commands, works on every drive ---- */
@@ -168,6 +322,7 @@ static zb_result prepare_drive(zb_disk_transfer *r, bool fast, bool first_time)
         result = zb_drive_write_memory(r->drive, 0x0101, &usual_version, 1);
         if (result != ZB_OK) return result;
     }
+    if (fast && r->drive->adapter->is_ieee488) return ZB_OK;
     if (fast) return fast_start(r);
     result = zb_drive_open(r->drive, DATA_CHANNEL, "#");
     if (result != ZB_OK) return result;
@@ -459,6 +614,16 @@ static zb_result do_job(zb_disk_transfer *r, zb_transfer_job job, bool *fast, bo
     r->fast_gap_ms = r->drive->family != ZB_FAMILY_157X ? FAST_1541_GAP_MS : job == ZB_JOB_WRITE ? FAST_1571_WRITE_GAP_MS : FAST_1571_READ_GAP_MS;
     r->gap_ms = job == ZB_JOB_WRITE ? write_gaps[0] : FIRST_GAP_MS; r->gaps_tried = r->best_average_ms = 0;
     result = start_job(r, job, fast, first_time);
+    if (result == ZB_OK && *fast && r->drive->adapter->is_ieee488) {
+        result = stream_disk(r);
+        if (!is_jam(result)) return result;
+        /* What was read is kept; the rest at standard speed. */
+        zb_log("JAM in the fast reader: %s", zb_result_text(result));
+        notice(r, "Fast transfer stopped working. Carrying on at standard speed.");
+        *fast = false; r->jams_in_a_row = 0;
+        result = unstick(r, false);
+        return result == ZB_OK ? do_tracks(r, fast, true) : result;
+    }
     return result == ZB_OK ? do_tracks(r, fast, only_bad) : result;
 }
 
@@ -483,7 +648,7 @@ static void start_transfer(zb_disk_transfer *r, bool fast)
 
 zb_result zb_read_disk(zb_disk_transfer *r)
 {
-    bool fast = can_be_fast(r);
+    bool fast = can_be_fast(r) || can_stream(r);
     zb_result result;
     start_transfer(r, fast);
     memset(r->data, 0, 256 * (size_t)zb_format_blocks(r->format));
@@ -516,6 +681,7 @@ zb_result zb_write_disk(zb_disk_transfer *r)
     if (result == ZB_OK && !r->skip_compare) {
         /* Whatever the drive said about writing, only reading it back counts. */
         memset(r->codes, ZB_SECTOR_UNREAD, (size_t)zb_format_blocks(r->format));
+        if (can_stream(r)) fast = true;
         result = do_job(r, ZB_JOB_COMPARE, &fast, false, false);
         first_wrong = count_wrong(r);
         for (int attempt = 0; result == ZB_OK && any_bad(r) && attempt < r->retries; attempt++) {

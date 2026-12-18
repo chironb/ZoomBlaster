@@ -251,8 +251,25 @@ for delay in (5, 60, 90, 120, 190):
         r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, job_ms=delay); perfect(r, d82)
         seconds = float(r.text.split("simulator: ")[1].split()[0])
         check(r, seconds < 4166 * 0.25 or delay == 190, "catch sectors in the same turn")
+# The 8050 reads with fastieee.a65 in the drive; the standard way takes over 4 minutes.
+def d80_block(track, sector): return sum(29 if t < 40 else 27 if t < 54 else 25 if t < 65 else 23 for t in range(1, track)) + sector
 @test("8050 read")
-def _(n): perfect(Run(n, ["read"], "a.d80", drive="8050", disk=D80), d80)
+def _(n): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80); perfect(r, d80); check(r, seconds_taken(r) < 70, "read it fast")
+@test("8050 second drive")
+def _(n): r = Run(n, ["read", "--drive", "1"], "a.d80", drive="8050", disk1=D80); perfect(r, d80); check(r, seconds_taken(r) < 70, "read it fast")
+@test("8050 bad sectors and a track with nothing on it")
+def _(n):
+    dead = [d80_block(5, s) for s in range(29)]
+    r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, errors=",".join(f"5:{s}:3" for s in range(29)) + ",1:0:5,10:3:2,77:22:9")
+    codes = {f"b{b}": 3 for b in dead}; codes.update({"b0": 5, f"b{d80_block(10, 3)}": 2, f"b{d80_block(77, 22)}": 9})
+    check(r, r.code == 1 and r.image() == zeroed(d80, 0, d80_block(10, 3), d80_block(77, 22), *dead) + error_map(2083, **codes), "zero and mark them")
+for block in (1, 900, 2083):
+    @test(f"8050 jams at block {block}")
+    def _(n, block=block): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, freeze_block=block); perfect(r, d80); check(r, "got stuck 1 time" in r.text, "recover")
+@test("8050 cancel")
+def _(n): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, cancel_ms=15000); check(r, r.code == 4 and len(r.partial()) == 533248 + 2083, "stop cleanly")
+@test("8050 with another DOS reads at standard speed")
+def _(n): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, odd_dos=1); perfect(r, d80); check(r, seconds_taken(r) > 150, "the standard way")
 @test("8250 second drive")
 def _(n): perfect(Run(n, ["read", "--drive", "1"], "a.d82", drive="8250", disk1=D82), d82)
 @test("SFD-1001 bad sectors")

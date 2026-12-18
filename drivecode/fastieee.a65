@@ -1,0 +1,351 @@
+; ZoomBlaster: reads a whole disk for the PC with an IEEE-488 drive that has
+; two processors (4040, 8050, 8250, SFD-1001). Started with M-E at $1100,
+; buffer 0 of the DOS, after the PC has set the bytes at $1103 to $1118.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; The DOS processor only talks; the disk processor does the reading. It takes
+; jobs from the DOS's job queue: a job code at $1003+n and the disk ID, track
+; and sector at $1021+8n, for buffer n. Commodore's source of the controller
+; tells how it picks one: of the jobs on the track under the head, the one
+; whose sector comes round first (FSNUM); other tracks only when none is left
+; (QUE). So nine jobs wait at once, the next track's too, and whichever sector
+; is read first goes out first.
+;
+; The PC only listens: the ZoomFloppy cannot write right after reading. Each
+; track from FIRST to LAST goes out whole, in any order of its sectors, each
+; sector as: track, sector, the job's answer (1 = fine), 256 bytes. When
+; three sectors of a track had no sync and none was fine, the rest of that
+; track gets the same answer without being looked for.
+; ATN at any point ends the program: the PC wants the DOS back.
+;
+; The wires, as the DOS of these drives names them:
+;   $0202  data out, inverted
+;   $0280  bit 0 ATN acknowledge, bit 1 NDAC (1 = pulled), bit 2 NRFD
+;          (1 = released), bit 3 EOI and bit 4 DAV (0 = pulled); reading:
+;          bit 7 ATN (1 = the host pulls it)
+;   $0282  bit 6 NDAC and bit 7 NRFD (1 = released)
+; The handshake is the DOS's own (TALK in its IEEE code), without its search
+; for the next byte.
+
+	*=$1100
+IEEEDO	= $0202
+PAD2	= $0280
+PBD2	= $0282
+JOBS	= $1003
+HEADERS	= $1021		; 8 bytes per buffer: ID, ID, track, sector
+BUFFERS	= 9
+NO_SYNC	= 3
+
+	jmp start
+; set by the PC
+drive	.byte 0		; $1103: 0 or 1
+idwhere	.word $4342	; $1104: where the DOS keeps this drive's disk ID
+first	.byte 1		; $1106
+last	.byte 77	; $1107
+skip	.byte 3		; $1108: from one sector to the next asked for
+zones	.byte 39, 29, 53, 27, 64, 25, 77, 23, 116, 29, 130, 27, 141, 25, 154, 23
+		; $1109: last track of a zone, its sectors
+
+; buffers 3 to 11; buffers 0 to 2 hold this program
+slots	.byte 3, 4, 5, 6, 7, 8, 9, 10, 11
+pages	.byte $20, $21, $22, $23, $30, $31, $32, $33, $40
+
+start	tsx
+	stx stack
+	sei
+	lda idwhere
+	sta id0+1
+	sta id1+1
+	lda idwhere+1
+	sta id0+2
+	sta id1+2
+	inc id1+1
+	bne id0
+	inc id1+2
+id0	lda $4342
+	sta id
+id1	lda $4343
+	sta id+1
+	lda #$ff
+	sta IEEEDO
+	lda PAD2
+	and #$fc	; NDAC released, ATN not acknowledged
+	ora #$1c	; NRFD, EOI and DAV released
+	sta PAD2
+	ldy #BUFFERS-1
+	lda #0
+free	sta busy,y
+	dey
+	bpl free
+	lda first
+	sta strack
+	jsr sectors
+	sta scount
+	lda #0
+	sta ssent
+	lda first
+	jsr newtrack
+	jsr refill
+talk	lda PAD2	; wait until the PC listens: it pulls NDAC
+	bmi abortjump
+	bit PBD2
+	bvs talk
+
+; ---- the next sector that is ready, of the track being sent ----
+pick	ldx #BUFFERS-1
+pick1	lda busy,x
+	beq pick2
+	lda btrack,x
+	cmp strack
+	bne pick2
+	lda answers,x
+	bne ready
+	ldy slots,x
+	lda JOBS,y
+	bpl jobdone
+pick2	dex
+	bpl pick1
+	lda ssent	; nothing ready: is the track done?
+	cmp scount
+	bne waitjob
+	inc strack
+	lda last
+	cmp strack
+	bcc finishjump
+	lda strack
+	jsr sectors
+	sta scount
+	lda #0
+	sta ssent
+	beq pick
+waitjob	bit PAD2
+	bpl pick
+abortjump
+	jmp abort
+finishjump
+	jmp finish
+jobdone	cmp #1		; what the job says about the queued track
+	bne notfine
+	lda btrack,x
+	cmp qtrack
+	bne good
+	inc fine
+good	lda #1
+	bne ready
+notfine	pha
+	cmp #NO_SYNC
+	bne notfine1
+	lda btrack,x
+	cmp qtrack
+	bne notfine1
+	inc nosync
+notfine1
+	pla
+ready	stx sendat
+	pha
+	lda pages,x
+	sta source+2
+	lda strack
+	jsr send
+	ldx sendat
+	lda bsector,x
+	jsr send
+	pla
+	jsr send
+	ldy #0
+loop	bit PBD2	; NRFD released: the PC is ready
+	bmi now
+	bit PAD2
+	bpl loop
+	bmi abort
+now
+source	lda $2000,y	; the page is changed above
+	eor #$ff
+	sta IEEEDO
+	lda PAD2
+	and #$ef	; DAV pulled
+	sta PAD2
+taken	bit PBD2	; NDAC released: the byte was taken
+	bvs gone
+	bit PAD2
+	bpl taken
+	bmi abort
+gone	ora #$10	; DAV released
+	sta PAD2
+again	bit PBD2	; NDAC pulled again
+	bvc next
+	bit PAD2
+	bpl again
+	bmi abort
+next	iny
+	bne loop
+	inc ssent
+	ldx sendat	; this buffer is free for the next job
+	lda #0
+	sta busy,x
+	jsr refill
+	jmp pick
+
+; ---- back to the DOS ----
+abort
+finish	ldx stack
+	txs
+	lda #$ff
+	sta IEEEDO
+	lda PAD2
+	and #$fc	; NDAC released, ATN not acknowledged
+	ora #$1c	; NRFD, EOI and DAV released
+	sta PAD2
+	cli
+	rts
+
+; ---- one byte to the PC ----
+send	eor #$ff
+	tax
+send1	bit PBD2	; NRFD released
+	bmi send2
+	bit PAD2
+	bpl send1
+	bmi abort
+send2	stx IEEEDO
+	lda PAD2
+	and #$ef	; DAV pulled
+	sta PAD2
+send3	bit PBD2	; taken
+	bvs send4
+	bit PAD2
+	bpl send3
+	bmi abort
+send4	ora #$10
+	sta PAD2
+send5	bit PBD2	; NDAC pulled again
+	bvc send6
+	bit PAD2
+	bpl send5
+	bmi abort
+send6	rts
+
+; ---- sectors: how many the track in A has, in A ----
+sectors	ldx #0
+sectors1
+	cmp zones,x
+	beq sectors2
+	bcc sectors2
+	inx
+	inx
+	cpx #16
+	bne sectors1
+	lda #0
+	rts
+sectors2
+	lda zones+1,x
+	rts
+
+; ---- newtrack: the track in A gets queued from now on: sectors 0, SKIP,
+; 2*SKIP and so on, then 1, 1+SKIP and so on ----
+newtrack
+	sta qtrack
+	jsr sectors
+	sta qcount
+	ldy #0
+	sty qnext
+	sty nosync
+	sty fine
+	sty round
+round1	lda round
+	sta sector
+round2	lda sector
+	cmp qcount
+	bcs round3
+	sta list,y
+	iny
+	adc skip	; carry is clear
+	sta sector
+	bcc round2
+round3	inc round
+	lda round
+	cmp skip
+	bcc round1
+	rts
+
+; ---- refill: a job for each free buffer, as long as there are sectors ----
+refill	ldx #BUFFERS-1
+refill1	lda busy,x
+	bne refill3
+	lda qnext
+	cmp qcount
+	bne refill2
+	lda last	; this track is all queued: the next one
+	cmp qtrack
+	beq refilled
+	stx sendat
+	lda qtrack
+	clc
+	adc #1
+	jsr newtrack
+	ldx sendat
+	lda qcount
+	beq refilled
+refill2	jsr queue
+refill3	dex
+	bpl refill1
+refilled
+	rts
+
+; ---- queue: the next sector of the list into buffer X ----
+queue	lda #1
+	sta busy,x
+	lda qtrack
+	sta btrack,x
+	ldy qnext
+	lda list,y
+	sta bsector,x
+	inc qnext
+	lda #0
+	sta answers,x
+	lda fine	; a dead track: no more looking
+	bne look
+	lda nosync
+	cmp #3
+	bcc look
+	lda #NO_SYNC
+	sta answers,x
+	rts
+look	lda slots,x
+	asl
+	asl
+	asl
+	tay
+	lda id
+	sta HEADERS,y
+	lda id+1
+	sta HEADERS+1,y
+	lda qtrack
+	sta HEADERS+2,y
+	lda bsector,x
+	sta HEADERS+3,y
+	ldy slots,x
+	lda #$80	; read
+	ora drive
+	sta JOBS,y
+	rts
+
+stack	.byte 0
+id	.byte 0, 0
+strack	.byte 0		; being sent
+scount	.byte 0
+ssent	.byte 0
+qtrack	.byte 0		; being queued
+qcount	.byte 0
+qnext	.byte 0
+sector	.byte 0
+round	.byte 0
+sendat	.byte 0
+nosync	.byte 0
+fine	.byte 0
+busy	.res BUFFERS
+btrack	.res BUFFERS
+bsector	.res BUFFERS
+answers	.res BUFFERS
+list	.res 32

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "drive_ieee.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int sectors_on_track(int track) { track = (track - 1) % 77 + 1; return track < 40 ? 29 : track < 54 ? 27 : track < 65 ? 25 : 23; }
@@ -19,6 +20,7 @@ void drive_ieee_power_on(drive_ieee *d)
     d->entry = NULL; d->file_channel = d->reading_channel = -1;
     d->command_length = d->open_length = 0; d->accept_state = d->talk_state = 0;
     d->busy_until_us = d->now_us + 900000; d->job_done_us = 0;
+    d->touched_bus = d->live_pending = d->live = false; d->controller_slot = -1; d->controller_track[0] = d->controller_track[1] = 1;
     memset(d->memory, 0, 0xc000);
     for (int i = 0; i < 0x400; i++) d->memory[0x1000 + i] = 0xaa;
     d->memory[0x1003] = 1; d->memory[0x10ac] = (uint8_t)d->sides; d->memory[0x10ea] = 1; d->memory[0x43a4] = d->sides == 2 ? 0 : 0xff;
@@ -53,6 +55,14 @@ void drive_ieee_make_roms(drive_ieee *d)
     memset(rom, 0xaa, 0x4000);
     if (d->rom_magic != 0xf2e9) memcpy(rom + 0x2f93, "\xc3" "BM DOS V2.\xb7t\xc4RIVE", 17);
     rom[0x3ffe] = (uint8_t)d->rom_magic; rom[0x3fff] = (uint8_t)(d->rom_magic >> 8);
+    if (d->rom_magic == 0xf2e9 && !d->odd_dos) {
+        /* What ZoomBlaster's fast reader checks in the 8050's DOS 2.5 */
+        memcpy(rom + 0x1804, "\x11\x12\x13\x20\x21\x22\x23\x30\x31\x32\x33\x40", 12);
+        memcpy(rom + 0x188f, "\xa6\xab\x68\x8d\x3e\x43\x9d\x03\x10\x9d\x50\x43\x60", 13);
+        memcpy(rom + 0x19dc, "\x0a\x0a\x0a\xa8\xa5\x13\x99\x23\x10\xa5\x14\x99\x24\x10\xa5\x12"
+                             "\x0a\xaa\xbd\x42\x43\x99\x21\x10\xbd\x43\x43\x99\x22\x10\x60", 31);
+        memcpy(rom + 0x344d, "\x2c\x82\x02\x10\xfb\xb5\xbf\x49\xff\x8d\x02\x02", 12);
+    }
     give_checksum(rom, 0x2000, 0x100, d->dos_checksums[0]);
     give_checksum(rom + 0x2000, 0x2000, 0x100, d->dos_checksums[1]);
     for (int i = 0; i < 2048; i++) d->controller_rom[i] = (uint8_t)(i * 7 + (i >> 8));
@@ -60,8 +70,32 @@ void drive_ieee_make_roms(drive_ieee *d)
     if (d->controller_rom_size) give_checksum(d->controller_rom + 2048 - d->controller_rom_size, d->controller_rom_size, 0x700 - (2048 - d->controller_rom_size), d->controller_checksum);
 }
 
-static uint8_t dos_read(void *owner, uint16_t address) { return ((drive_ieee *)owner)->memory[address]; }
-static void dos_write(void *owner, uint16_t address, uint8_t value) { if (address < 0xc000) ((drive_ieee *)owner)->memory[address] = value; }
+/* The bus as the drive's own chips drive it, from $0280 and $0202. While ATN
+ * is pulled and not acknowledged, the drive's hardware holds NRFD and NDAC. */
+static void lines_from_chips(drive_ieee *d)
+{
+    uint8_t pad = d->memory[0x280];
+    d->lines = (uint8_t)((pad & 2 ? IEEE_LINE_NDAC : 0) | (pad & 4 ? 0 : IEEE_LINE_NRFD) | (pad & 8 ? 0 : IEEE_LINE_EOI) | (pad & 0x10 ? 0 : IEEE_LINE_DAV));
+    if ((d->host_lines & IEEE_LINE_ATN) && !(pad & 1)) d->lines |= IEEE_LINE_NDAC | IEEE_LINE_NRFD;
+    d->data = (uint8_t)~d->memory[0x202];
+}
+
+static uint8_t dos_read(void *owner, uint16_t address)
+{
+    drive_ieee *d = owner;
+    uint8_t low = d->host_lines | d->lines;
+    if (address == 0x200) return (uint8_t)~(d->host_data | d->data);
+    if (address == 0x280) return (uint8_t)((d->memory[0x280] & 0x1f) | (low & IEEE_LINE_EOI ? 0 : 0x20) | (low & IEEE_LINE_DAV ? 0 : 0x40) | (d->host_lines & IEEE_LINE_ATN ? 0x80 : 0));
+    if (address == 0x282) return (uint8_t)((d->memory[0x282] & 0x3f) | (low & IEEE_LINE_NDAC ? 0 : 0x40) | (low & IEEE_LINE_NRFD ? 0 : 0x80));
+    return d->memory[address];
+}
+static void dos_write(void *owner, uint16_t address, uint8_t value)
+{
+    drive_ieee *d = owner;
+    if (address >= 0xc000) return;
+    d->memory[address] = value;
+    if (address == 0x280 || address == 0x202) { d->touched_bus = true; if (d->live) lines_from_chips(d); }
+}
 /* 1 KB of the shared memory at a time, in the DOS's view at $1000, $2000, ... */
 static uint8_t *controller_place(drive_ieee *d, uint16_t address)
 {
@@ -82,6 +116,7 @@ static uint64_t run_program(drive_ieee *d, bool controller, uint16_t from, uint1
     d->cpu.write(d, 0x13e, (uint8_t)(end - 1)); d->cpu.write(d, 0x13f, (uint8_t)((end - 1) >> 8));
     while (d->cpu.program_counter != end) {
         cpu6502_step(&d->cpu);
+        if (!controller && d->touched_bus) break;           /* it carries on in step with the bus */
         if (d->cpu.cycles > 20000000) { d->frozen = true; break; }
     }
     return d->cpu.cycles;
@@ -359,6 +394,7 @@ static void run_command(drive_ieee *d)
 {
     char *text = (char *)d->command;
     int a, b, c, e;
+    bool count_dropped = d->command_length == 6 && !memcmp(text, "M-R", 3) && d->command[5] == '\r';
     d->command[d->command_length < 63 ? d->command_length : 63] = 0;
     while (d->command_length && text[d->command_length - 1] == '\r' && memcmp(text, "M-W", 3)) text[--d->command_length] = 0;
     if (d->command_length >= 5 && !memcmp(text, "M-R", 3)) {
@@ -367,6 +403,7 @@ static void run_command(drive_ieee *d)
         if (d->job_done_us && d->now_us >= d->job_done_us) { d->job_done_us = 0; d->memory[0x1003] = d->job_answer; }
         d->status_length = (size_t)count < sizeof d->status ? (size_t)count : sizeof d->status;
         for (int i = 0; i < count && i < (int)sizeof d->status; i++) d->status[i] = d->memory[(uint16_t)(address + i)];
+        if (count_dropped) { d->status[1] = '\r'; d->status_length = 2; }   /* as a real 8050 does */
         d->status_position = 0; d->status_is_memory = true;
     } else if (sscanf(text, "U1:%d %d %d %d", &a, &b, &c, &e) == 4 || sscanf(text, "U1 %d %d %d %d", &a, &b, &c, &e) == 4) {
         read_block(d, b, c, e);
@@ -383,7 +420,11 @@ static void run_command(drive_ieee *d)
         for (int i = 0; i < d->command[5] && i + 6 < (int)d->command_length; i++) dos_write(d, (uint16_t)(address + i), d->command[6 + i]);
         if (address == 0x1003) start_job(d, d->command[6]);
     } else if (d->command_length >= 5 && !memcmp(text, "M-E", 3)) {
-        d->busy_until_us = d->now_us + run_program(d, false, (uint16_t)(d->command[3] | d->command[4] << 8), 0xc200);
+        uint64_t cycles;
+        d->touched_bus = false;
+        cycles = run_program(d, false, (uint16_t)(d->command[3] | d->command[4] << 8), 0xc200);
+        if (d->touched_bus) { d->live_pending = true; d->live_clock_us = d->now_us + cycles; d->live_programs++; }
+        else d->busy_until_us = d->now_us + cycles;
         set_status(d, 0, " OK", 0, 0);
     } else if (text[0] == 'R' && strchr(text, '=') && strchr(strchr(text, '='), ':')) {
         uint8_t *new_name = d->command + 3, *equals = (uint8_t *)strchr(text, '='), *old_name = (uint8_t *)strchr((char *)equals, ':') + 1, *entry;
@@ -489,6 +530,94 @@ static void byte_taken(drive_ieee *d)
     else d->buffer_position = (d->buffer_position + 1) & 255;
 }
 
+/* ---- the disk controller, for programs that queue jobs themselves ----
+ * As in Commodore's source of the controller: jobs on the track under the head
+ * come first (QUE); of those, it reads the next header that passes and takes
+ * the job whose sector comes first, at least two sectors on (FSNUM). Only then
+ * does it step to another track. A sector's data ends 0.8 ms before the next
+ * header, and the controller needs 0.3 ms from one job to the next. */
+static const uint8_t buffer_pages[15] = { 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40, 0x41, 0x42, 0x43 };
+
+static bool read_job(const drive_ieee *d, int slot, int *track, int *sector, int *drive)
+{
+    uint8_t job = d->memory[0x1003 + slot];
+    const uint8_t *header = d->memory + 0x1021 + 8 * slot;
+    if ((job & 0xf0) != 0x80) return false;
+    *track = header[2]; *sector = header[3]; *drive = job & 1;
+    return true;
+}
+
+static void run_controller(drive_ieee *d)
+{
+    int chosen = -1, track = 0, sector = 0, drive = 0, best = 1000;
+    if (d->controller_slot >= 0) {
+        if (d->now_us < d->controller_done_us) return;
+        d->memory[0x1003 + d->controller_slot] = d->controller_answer;
+        d->controller_slot = -1; d->controller_free_us = d->now_us + 300;
+        return;
+    }
+    if (d->now_us < d->controller_free_us) return;
+    for (int slot = 14; slot >= 0; slot--) {                 /* QUE: the track under the head first */
+        int t, s, v;
+        if (!read_job(d, slot, &t, &s, &v)) continue;
+        if (t == d->controller_track[v]) { chosen = slot; track = t; drive = v; break; }
+        chosen = slot; track = t; drive = v;                   /* else the last one seen: the lowest */
+    }
+    if (chosen < 0) return;
+    d->controller_jobs++;
+    if (track < 1 || track > 77 * d->sides || drive >= d->drives || !d->image[drive]) {
+        d->controller_slot = chosen;
+        d->controller_answer = drive >= d->drives || !d->image[drive] ? 15 : 2;
+        d->controller_done_us = d->now_us + 400000;
+        return;
+    }
+    if (track != d->controller_track[drive]) {                /* step there, then look again */
+        d->controller_free_us = d->now_us + 15000 + 3000 * (uint64_t)abs(track - d->controller_track[drive]);
+        d->controller_track[drive] = track;
+        return;
+    }
+    {
+        int sectors = sectors_on_track(track), block = 0, error = 1;
+        uint64_t sector_us = 200000 / (uint64_t)sectors, passing = (d->now_us % 200000 + sector_us - 1) / sector_us, start;
+        int next = (int)((passing + 2) % (uint64_t)sectors);
+        for (int slot = 14; slot >= 0; slot--) {             /* FSNUM */
+            int t, s, v, distance;
+            if (!read_job(d, slot, &t, &s, &v) || t != track || v != drive) continue;
+            distance = (s - next + sectors) % sectors;
+            if (s < sectors && distance < best) { best = distance; chosen = slot; sector = s; }
+        }
+        d->controller_slot = chosen;
+        if (best == 1000) { d->controller_answer = 2; d->controller_done_us = d->now_us + 400000; return; }
+        for (int t = 1; t < track; t++) block += sectors_on_track(t);
+        block += sector;
+        if (d->errors[drive]) error = d->errors[drive][block];
+        if (error == 14) error = 1;
+        if (d->freeze_at_block && ++d->blocks_read >= d->freeze_at_block) { d->frozen = true; d->freeze_at_block = 0; return; }
+        start = d->now_us - d->now_us % 200000 + (passing + (uint64_t)best + 2) * sector_us;
+        if (error == 1 || error == 5) {
+            d->controller_done_us = start + sector_us - 800;
+            memcpy(d->memory + buffer_pages[chosen] * 256, d->image[drive] + 256 * (size_t)block, 256);
+        } else d->controller_done_us = d->now_us + 400000;
+        d->controller_answer = (uint8_t)error;
+    }
+}
+
+/* Runs a program in step with the time. */
+static void run_live(drive_ieee *d)
+{
+    run_controller(d);
+    lines_from_chips(d);
+    while (d->live && d->live_clock_us < d->now_us && !d->frozen) {
+        d->live_clock_us += (uint64_t)cpu6502_step(&d->cpu);
+        if (d->cpu.program_counter == 0xc200) {
+            d->live = false;
+            d->lines = 0; d->data = 0;
+            d->listening = d->talking = false; d->accept_state = d->talk_state = 0;
+            d->busy_until_us = d->now_us;
+        }
+    }
+}
+
 void drive_ieee_run(drive_ieee *d, uint64_t now, uint8_t host, uint8_t host_data)
 {
     bool attention = host & IEEE_LINE_ATN;
@@ -496,6 +625,13 @@ void drive_ieee_run(drive_ieee *d, uint64_t now, uint8_t host, uint8_t host_data
     d->now_us = now; d->host_lines = host; d->host_data = host_data;
     if (host & IEEE_LINE_IFC) { if (d->frozen || d->busy_until_us < now) drive_ieee_power_on(d); d->lines = 0; return; }
     if (d->frozen) { d->lines = IEEE_LINE_NDAC | IEEE_LINE_NRFD; return; }
+    /* M-E runs once the ATN that ended the command is over */
+    if (d->live_pending && !attention && d->accept_state != 2) {
+        d->live_pending = false; d->live = true;
+        if (d->live_clock_us < now) d->live_clock_us = now;
+    }
+    if (d->live) { run_live(d); return; }
+    if (d->controller_slot >= 0) run_controller(d);         /* a job left behind still finishes */
     if (now < d->next_step_us) return;
     if (attention || d->listening) {
         bool ready = now >= d->busy_until_us;

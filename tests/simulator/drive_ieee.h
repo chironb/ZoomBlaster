@@ -51,6 +51,15 @@ typedef struct drive_ieee {
     int entry_drive, file_track, file_sector, file_count, file_blocks;
     bool used[4166], file_full, file_deaf;
     uint64_t blocks_read, freeze_at_block;
+    /* A program started with M-E that works the bus itself runs in step with
+     * the simulated time, and the disk controller does the jobs it queues. */
+    bool odd_dos;                  /* without what the fast reader needs */
+    bool touched_bus, live_pending, live;
+    uint64_t live_clock_us, live_programs;
+    int controller_slot, controller_track[2];
+    uint64_t controller_done_us, controller_free_us;
+    uint8_t controller_answer;
+    uint64_t controller_jobs;
 } drive_ieee;
 
 /* Once, before power on: fills the ROMs with something that has those checksums. */
