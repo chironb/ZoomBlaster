@@ -135,12 +135,21 @@ static zb_result start_fast_program(zb_drive *drive)
     if (drive->is_msd) {
         /* Our own, for the MSD: in its free memory, started with M-E */
         static const uint8_t start[5] = { 'M', '-', 'E', 0x6c, 0x4d };
-        uint8_t left[3];
-        /* Where the program was when it last stopped, for finding out why */
-        if (zb_drive_read_memory(drive, 0x4df4, left, 3) == ZB_OK)
-            zb_log("MSD writer left: stage %d, after %d blocks, flags %02x", left[0], left[1], left[2]);
+        uint8_t buffers[18], page;
+        bool used[10] = { false };
+        int free_buffer = -1;
+        /* It needs a buffer that no channel uses: the DOS keeps two for each
+         * of its 9 channels, at $96 and $9F; $FF means none */
+        result = zb_drive_read_memory(drive, 0x0096, buffers, (int)sizeof buffers);
+        if (result != ZB_OK) return result;
+        for (size_t i = 0; i < sizeof buffers; i++) if (buffers[i] != 0xff && (buffers[i] & 0x0f) < 10) used[buffers[i] & 0x0f] = true;
+        for (int b = 9; b >= 0 && free_buffer < 0; b--) if (!used[b]) free_buffer = b;
+        zb_log("MSD writer: buffer %d is free", free_buffer);
+        if (free_buffer < 0) return ZB_DRIVE_ERROR;
+        page = (uint8_t)(0x40 + free_buffer);
         result = zb_drive_write_memory(drive, 0x4d00, drivecode_s1_msd, (int)sizeof drivecode_s1_msd);
         if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x4d6c, drivecode_filewritemsd, (int)sizeof drivecode_filewritemsd);
+        if (result == ZB_OK) result = zb_drive_write_memory(drive, 0x4d6f, &page, 1);
         return result == ZB_OK ? zb_drive_command(drive, (const char *)start, 5) : result;
     }
     result = zb_drive_write_memory(drive, 0x0500, programs[which].writer, (int)programs[which].writer_size);
@@ -318,16 +327,33 @@ static bool has_file_routines(zb_drive *drive)
     return true;
 }
 
+/* The MSD's fast file writer uses the routines that its ROM listens with: in
+ * the same places in DOS 2.3, as in its listening loop at $F08F. */
+static bool has_msd_routines(zb_drive *drive)
+{
+    static const struct { unsigned address; uint8_t bytes[8]; } routines[] = {
+        { 0xf0a8, { 0x20, 0x38, 0xf0, 0x58, 0x20, 0x75, 0xd0, 0x4c } },    /* listening: take a byte, put it in */
+        { 0xd1c1, { 0xa5, 0x58, 0xc9, 0x13, 0x90, 0x02, 0x29, 0x0f } },    /* find the channel */
+        { 0xd075, { 0xa5, 0x59, 0x29, 0x8f, 0xc9, 0x0f, 0xb0, 0x19 } },    /* put the byte in */
+    };
+    uint8_t found[8];
+    for (size_t i = 0; i < sizeof routines / sizeof routines[0]; i++) {
+        if (zb_drive_read_memory(drive, routines[i].address, found, 8) == ZB_OK && !memcmp(found, routines[i].bytes, 8)) continue;
+        zb_log("the ROM is different at %04x, so no fast file writing", routines[i].address);
+        return false;
+    }
+    return true;
+}
+
 static bool can_write_fast(zb_disk_transfer *t)
 {
     zb_drive *drive = t->drive;
     if (!t->allow_fast || drive->adapter->is_ieee488) return false;
     if (drive->family == ZB_FAMILY_1541) return true;
-    /* The MSD's fast file writer (filewritemsd.a65) works for most files, but
-     * on a real SD-2 it stopped for good in the middle of one file, every
-     * time, for reasons not found yet. So the MSD writes files at standard
-     * speed, which is safe, until that is understood. */
-    if (drive->is_msd) return false;
+    if (drive->is_msd) {
+        if (!drive->file_programs_fit) drive->file_programs_fit = has_msd_routines(drive) ? 1 : -1;
+        return drive->file_programs_fit > 0;
+    }
     if (drive->family != ZB_FAMILY_1581 && (drive->family != ZB_FAMILY_157X || !zb_has_fast_1571(t))) return false;
     if (!drive->file_programs_fit) drive->file_programs_fit = has_file_routines(drive) ? 1 : -1;
     return drive->file_programs_fit > 0;

@@ -33,7 +33,7 @@ These times were measured with real drives, for a **whole disk**:
 |---|---|---|---|---|
 | Reading and writing whole disks | yes | yes | yes | yes |
 | Reading files | yes | yes | yes | yes |
-| Writing files | yes | yes | yes | not yet: normal speed |
+| Writing files | yes | yes | yes | yes |
 
 It works with JiffyDOS in the drive too: the 1581 was measured with it. Drives with an IEEE-488 connector, such as the SFD-1001, do not need this. ZoomBlaster finds the best order to read their sectors by itself.
 
