@@ -242,13 +242,14 @@ def _(n): r = Run(n, ["detect"], drive="8050-27"); check(r, r.code == 0 and "Dev
 def _(n): r = Run(n, ["detect"], drive="sfd1001", one_byte=1); check(r, r.code == 0 and "Device  8: SFD-1001\n" in r.text and "901888-01" in r.text, "find it")
 @test("SFD-1001 has no drive 1")
 def _(n): r = Run(n, ["read", "--drive", "1"], "a.d82", drive="sfd1001", disk=D82); check(r, r.code == 2 and "only one drive" in r.text, "say so")
+# The SFD-1001 and 8250 read and write with the same programs as the 8050.
 @test("SFD-1001 read")
-def _(n): perfect(Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82), d82)
-# With 190 ms no gap can work, and the shortest one is the best left.
+def _(n): r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82); perfect(r, d82); check(r, seconds_taken(r) < 140, "read it fast")
+# Standard speed: with 190 ms no gap can work, and the shortest one is the best left.
 for delay in (5, 60, 90, 120, 190):
     @test(f"SFD-1001 tunes itself, {delay} ms delay")
     def _(n, delay=delay):
-        r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, job_ms=delay); perfect(r, d82)
+        r = Run(n, ["read", "--speed", "standard"], "a.d82", drive="sfd1001", disk=D82, job_ms=delay); perfect(r, d82)
         seconds = float(r.text.split("simulator: ")[1].split()[0])
         check(r, seconds < 4166 * 0.25 or delay == 190, "catch sectors in the same turn")
 # The 8050 reads with fastieee.a65 in the drive; the standard way takes over 4 minutes.
@@ -271,15 +272,19 @@ def _(n): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, cancel_ms=15000)
 @test("8050 with another DOS reads at standard speed")
 def _(n): r = Run(n, ["read"], "a.d80", drive="8050", disk=D80, odd_dos=1); perfect(r, d80); check(r, seconds_taken(r) > 150, "the standard way")
 @test("8250 second drive")
-def _(n): perfect(Run(n, ["read", "--drive", "1"], "a.d82", drive="8250", disk1=D82), d82)
+def _(n): r = Run(n, ["read", "--drive", "1"], "a.d82", drive="8250", disk1=D82); perfect(r, d82); check(r, seconds_taken(r) < 140, "read it fast")
+@test("8050 with DOS 2.7 read")
+def _(n): r = Run(n, ["read"], "a.d80", drive="8050-27", disk=D80); perfect(r, d80); check(r, seconds_taken(r) < 70, "read it fast")
+@test("SFD-1001 jams at block 3000")
+def _(n): r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, freeze_block=3000); perfect(r, d82); check(r, "got stuck 1 time" in r.text, "recover")
 @test("SFD-1001 bad sectors")
 def _(n):
     r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, errors="1:0:5,100:3:2")
     second = 29 * 39 + 27 * 14 + 25 * 11 + 23 * 13 + 29 * 22 + 3
     check(r, r.code == 1 and r.image() == zeroed(d82, 0, second) + error_map(4166, b0=5, **{f"b{second}": 2}), "zero and mark them")
 for block in (1, 2, 700, 4166):
-    @test(f"SFD-1001 jams at block {block}")
-    def _(n, block=block): r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, freeze_block=block); perfect(r, d82); check(r, "got stuck 1 time" in r.text, "recover")
+    @test(f"SFD-1001 jams at block {block}, standard speed")
+    def _(n, block=block): r = Run(n, ["read", "--speed", "standard"], "a.d82", drive="sfd1001", disk=D82, freeze_block=block); perfect(r, d82); check(r, "got stuck 1 time" in r.text, "recover")
 @test("SFD-1001 dies for good")
 def _(n): r = Run(n, ["read"], "a.d82", drive="sfd1001", disk=D82, dead_ms=20000); check(r, r.code == 3 and "even after several resets" in r.text and os.path.exists(r.path + ".partial"), "stop by itself")
 @test("SFD-1001 adapter left stuck")
@@ -422,7 +427,11 @@ def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G64], disk=D64, p
 
 IEEE_DRIVE = dict(drive="sfd1001")
 @test("SFD-1001 write over a used disk")
-def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, **IEEE_DRIVE); wrote(r, 4166); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, **IEEE_DRIVE); wrote(r, 4166); check(r, seconds_taken(r) < 300, "write it fast"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("SFD-1001 write over a used disk, standard speed")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", "--speed", "standard", G82], disk=D82, save=disk, **IEEE_DRIVE); wrote(r, 4166); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("SFD-1001 write, jams at block 2500")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, freeze_block=2500, **IEEE_DRIVE); wrote(r, 4166); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
 @test("SFD-1001 write a blank disk")
 def _(n): disk = saved(n); r = Run(n, ["write", "--force", G82], blank=1, save=disk, **IEEE_DRIVE); wrote(r, 4166); check(r, "Formatting" in r.text, "format first"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
 # The 8050 writes with fastieeew.a65 in the drive, and reads back with fastieee.a65.
@@ -437,11 +446,11 @@ def _(n): disk = saved(n); r = Run(n, ["write", "--force", G80], disk=D80, save=
 @test("8050 write cancel")
 def _(n): r = Run(n, ["write", "--force", G80], disk=D80, cancel_ms=20000, drive="8050"); refused(r, "The disk is incomplete", 4)
 for block in (1, 900, 5000):
-    @test(f"SFD-1001 write, jams at block {block}")
-    def _(n, block=block): disk = saved(n); r = Run(n, ["write", "--force", G82], disk=D82, save=disk, freeze_block=block, **IEEE_DRIVE); wrote(r, 4166); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
-@test("SFD-1001 write to a worn disk")
+    @test(f"SFD-1001 write, jams at block {block}, standard speed")
+    def _(n, block=block): disk = saved(n); r = Run(n, ["write", "--force", "--speed", "standard", G82], disk=D82, save=disk, freeze_block=block, **IEEE_DRIVE); wrote(r, 4166); check(r, "got stuck 1 time" in r.text, "recover"); on_disk(n, disk, g82, "d82", **IEEE_DRIVE)
+@test("SFD-1001 write to a worn disk, standard speed")
 def _(n):
-    r = Run(n, ["write", "--force", G82], disk=D82, errors="81:0:7,3:4:14", **IEEE_DRIVE)
+    r = Run(n, ["write", "--force", "--speed", "standard", G82], disk=D82, errors="81:0:7,3:4:14", **IEEE_DRIVE)
     check(r, r.code == 1 and "2 of 4166 sectors are not right" in r.text, "also notice a sector the drive was happy with")
     check(r, "Track  3 sector  4: write did not verify" in r.text and "Track 81 sector  0" in r.text, "say which")
 @test("SFD-1001 write protected disk")
@@ -450,7 +459,7 @@ def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G82], disk=D82, p
 def _(n):
     # 3F 7F BF FF get lost or changed if they come too soon after addressing.
     path, data = titled("hard.d82", bytes(b"\x3f\xbf\x7f\xff"[(i + i // 256) % 4] if i % 256 < 8 else i // 256 * 5 + i & 255 for i in range(1066496)), 38 * 29 * 256, bytes(6) + TITLE)
-    disk = saved(n); log = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", log, path], disk=D82, save=disk, shaky=100, **IEEE_DRIVE)
+    disk = saved(n); log = saved(n) + ".log"; r = Run(n, ["write", "--force", "--speed", "standard", "--log", log, path], disk=D82, save=disk, shaky=100, **IEEE_DRIVE)
     wrote(r, 4166); check(r, "got stuck" not in r.text and "written more than once" not in r.text, "right the first time"); on_disk(n, disk, data, "d82", **IEEE_DRIVE)
 @test("SFD-1001 bus test")
 def _(n):
@@ -461,7 +470,7 @@ def _(n):
 def _(n): r = Run(n, ["bus-test"], disk=D64); check(r, r.code == 0 and r.text.count("256 right") == 1 and r.text.count(" 25 right") == 9, "everything arrives")
 @test("write keeps the tuning in the log")
 def _(n):
-    path = saved(n) + ".log"; r = Run(n, ["write", "--force", "--log", path, G82], disk=D82, **IEEE_DRIVE); log = open(path).read()
+    path = saved(n) + ".log"; r = Run(n, ["write", "--force", "--speed", "standard", "--log", path, G82], disk=D82, **IEEE_DRIVE); log = open(path).read()
     check(r, "using a gap of" in log and "only the remarks" in log and log.count("TUNING") == 4, "keep the remarks"); check(r, float(log.splitlines()[5].split()[0]) < 10, "start at zero")
 @test("write asks first")
 def _(n):

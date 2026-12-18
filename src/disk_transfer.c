@@ -116,9 +116,10 @@ static zb_result fast_stop(zb_disk_transfer *r)
  * needs before it starts, and then only talks. */
 enum { IEEE_RECORD = 3 + 256, IEEE_PROGRAM_AT = 0x1100, IEEE_ZONES = 8 };
 
-/* Where the bytes that fastieee.a65 relies on are in the 8050's DOS 2.5 and
- * the early 4040's DOS 2.0: the buffers, the job queue, the headers with the
- * disk ID, and the wires. Other DOS versions read at standard speed. */
+/* Where the bytes that fastieee.a65 and fastieeew.a65 rely on are in the
+ * 8050's DOS 2.5, in DOS 2.7 (8250, SFD-1001, and 8050s that were given it)
+ * and in the early 4040's DOS 2.0: the buffers, the job queue, the headers
+ * with the disk ID, and the wires. Other DOS versions use standard speed. */
 typedef struct rom_bytes { uint16_t address; uint8_t length; uint8_t bytes[16]; } rom_bytes;
 static const rom_bytes dos_2_5[] = {
     { 0xd804, 12, { 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40 } },
@@ -126,6 +127,13 @@ static const rom_bytes dos_2_5[] = {
     { 0xd9dc, 16, { 0x0a, 0x0a, 0x0a, 0xa8, 0xa5, 0x13, 0x99, 0x23, 0x10, 0xa5, 0x14, 0x99, 0x24, 0x10, 0xa5, 0x12 } },
     { 0xd9ec, 15, { 0x0a, 0xaa, 0xbd, 0x42, 0x43, 0x99, 0x21, 0x10, 0xbd, 0x43, 0x43, 0x99, 0x22, 0x10, 0x60 } },
     { 0xf44d, 12, { 0x2c, 0x82, 0x02, 0x10, 0xfb, 0xb5, 0xbf, 0x49, 0xff, 0x8d, 0x02, 0x02 } },
+};
+static const rom_bytes dos_2_7[] = {
+    { 0xdbde, 12, { 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40 } },
+    { 0xdc69, 13, { 0xa6, 0xab, 0x68, 0x8d, 0x3e, 0x43, 0x9d, 0x03, 0x10, 0x9d, 0x50, 0x43, 0x60 } },
+    { 0xddb1, 16, { 0x0a, 0x0a, 0x0a, 0xa8, 0xa5, 0x13, 0x99, 0x23, 0x10, 0xa5, 0x14, 0x99, 0x24, 0x10, 0xa5, 0x12 } },
+    { 0xddc1, 15, { 0x0a, 0xaa, 0xbd, 0x42, 0x43, 0x99, 0x21, 0x10, 0xbd, 0x43, 0x43, 0x99, 0x22, 0x10, 0x60 } },
+    { 0xc775, 12, { 0x2c, 0x82, 0x02, 0x10, 0xfb, 0xb5, 0xbf, 0x49, 0xff, 0x8d, 0x02, 0x02 } },
 };
 static const rom_bytes dos_2_0[] = {
     { 0xf100, 11, { 0x12, 0x13, 0x20, 0x21, 0x22, 0x23, 0x30, 0x31, 0x32, 0x33, 0x40 } },
@@ -147,15 +155,20 @@ static bool has_rom_bytes(zb_drive *drive, const rom_bytes *list, size_t count)
     return true;
 }
 
-/* The 8050 and the early 4040 so far. */
+#define COUNT(list) (sizeof list / sizeof list[0])
 static bool can_stream(zb_disk_transfer *r)
 {
-    bool is_8050 = r->drive->family == ZB_FAMILY_8050;
-    if (!r->allow_fast || !r->drive->adapter->is_ieee488 || (!is_8050 && r->drive->family != ZB_FAMILY_4040)) return false;
-    if (!r->drive->fast_programs_fit)
-        r->drive->fast_programs_fit = (is_8050 ? has_rom_bytes(r->drive, dos_2_5, sizeof dos_2_5 / sizeof dos_2_5[0])
-                                               : has_rom_bytes(r->drive, dos_2_0, sizeof dos_2_0 / sizeof dos_2_0[0])) ? 1 : -1;
-    return r->drive->fast_programs_fit > 0;
+    zb_drive *drive = r->drive;
+    if (!r->allow_fast || !drive->adapter->is_ieee488) return false;
+    if (drive->family != ZB_FAMILY_8050 && drive->family != ZB_FAMILY_8250 && drive->family != ZB_FAMILY_4040) return false;
+    if (!drive->fast_programs_fit) {
+        bool fits;
+        if (drive->family == ZB_FAMILY_4040) fits = has_rom_bytes(drive, dos_2_0, COUNT(dos_2_0));
+        else if (drive->family == ZB_FAMILY_8050) fits = has_rom_bytes(drive, dos_2_5, COUNT(dos_2_5)) || has_rom_bytes(drive, dos_2_7, COUNT(dos_2_7));
+        else fits = has_rom_bytes(drive, dos_2_7, COUNT(dos_2_7)) || has_rom_bytes(drive, dos_2_5, COUNT(dos_2_5));
+        drive->fast_programs_fit = fits ? 1 : -1;
+    }
+    return drive->fast_programs_fit > 0;
 }
 
 /* From one sector to the next queued. The controller takes whichever comes
