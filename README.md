@@ -44,9 +44,9 @@ The 8050, 8250, SFD-1001 and the early 4040 (the one with DOS 2.0) have an IEEE-
 | 8050 | 4:35 | **0:57** | 17:10 | **2:39** |
 | 4040 with DOS 2.0 | 1:35 | **0:25** | 5:58 | **1:31** |
 | SFD-1001, both sides | 9:06 | **1:55** | about 34:00 (estimated) | **5:00** |
-| 2031 | 2:28\* | **1:07**\* | 7:33\* | **2:13**\* |
+| 2031 | 2:37 | **1:11** | about 7:30 (simulated)\* | **2:09** |
 
-\* Measured with a simulated 2031 running its real DOS.
+\* Measured with a simulated 2031 running its real DOS. The other 2031 times are from a real drive.
 
 The 2031 has only one processor, like the 1541 that came after it, and its DOS does the disk work in between, a moment at a time. For the 2031, ZoomBlaster's programs ask for one sector at a time, always the one that will come round next, and send each sector over the bus as fast as the ZoomFloppy takes it.
 

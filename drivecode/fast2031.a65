@@ -12,6 +12,7 @@
 ; 3, and picks the one that will be in that window: the first sector not yet
 ; read that is at least SKIP sectors after the last one. While it sends a
 ; sector the interrupts are off, so the PC gets a whole sector or nothing yet.
+; A sector that reads wrong gets two more goes first, as the DOS gives it.
 ; Buffer 4 holds the BAM for the DOS; the PC has the DOS read it again after.
 ;
 ; Each sector goes to the PC as soon as it is read, in any order within its
@@ -32,6 +33,7 @@ JOB	= $03		; buffer 3, at $0600
 HEADER	= $0c		; its track and sector
 BUFFER	= $0600
 NO_SYNC	= 3
+RETRIES	= 2		; more goes at a sector that read wrong
 ATN_SEEN = $7c		; the DOS's mark that ATN came
 
 	jmp start
@@ -81,8 +83,13 @@ wait	lda answer	; a dead track: the rest is not read
 	inc fine
 	bne ready
 notfine	cmp #NO_SYNC
-	bne ready
-	inc nosync
+	beq nosync1
+	dec tries	; the DOS would try again, so try again
+	bmi ready
+	lda #$80
+	sta JOB
+	bne wait
+nosync1	inc nosync
 ready	sei		; no jobs until the sector is sent
 	pha
 	lda track
@@ -230,7 +237,9 @@ queue3	stx sector
 	lda #NO_SYNC
 	sta answer
 	rts
-look	lda track
+look	lda #RETRIES
+	sta tries
+	lda track
 	sta HEADER
 	stx HEADER+1
 	lda #$80	; read
@@ -245,4 +254,5 @@ sector	.byte 0
 answer	.byte 0
 nosync	.byte 0
 fine	.byte 0
+tries	.byte 0
 done	.res 32

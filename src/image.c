@@ -303,7 +303,7 @@ static display screen;
 
 /* IEEE-488 drives are read and written at their own pace, which ZoomBlaster
  * measures on the first tracks. Say so, so a slow start is not a worry. The
- * 8050, 8250, SFD-1001 and the early 4040 read and write fast instead, with
+ * 8050, 8250, SFD-1001, the early 4040 and the 2031 read and write fast instead, with
  * programs of ZoomBlaster's in the drive. */
 static void explain_tuning(const zb_adapter *adapter, bool tuned)
 {
@@ -480,7 +480,7 @@ static int write_disk(zb_adapter *adapter, const options *o)
     }
     printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", drive.device, drive.model, o->filename, format->description, name, id);
     if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
-    explain_tuning(drive.adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040) || o->standard_speed);
+    explain_tuning(drive.adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031) || o->standard_speed);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) goto done;
     exit_code = EXIT_FAILED;
