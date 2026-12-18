@@ -255,7 +255,7 @@ static int relabel_disk(zb_adapter *adapter, const options *o)
     exit_code = zb_connect(adapter, &o->common, &drive);
     if (exit_code >= 0) return exit_code;
     printf("Device %d: %s\n", drive.device, drive.model);
-    if (drive.family == ZB_FAMILY_UNKNOWN) { fputs("ZoomBlaster does not know where this kind of drive keeps the name of a disk.\n", stderr); return EXIT_FAILED; }
+    if (drive.family == ZB_FAMILY_UNKNOWN && !drive.is_msd) { fputs("ZoomBlaster does not know where this kind of drive keeps the name of a disk.\n", stderr); return EXIT_FAILED; }
     if (zb_drive_is_write_protected(&drive) == 1) return zb_explain_write_protected("Nothing was changed.");
     result = zb_read_disk_title(&drive, &before, false);
     if (result != ZB_OK) return zb_explain_stop(&drive, result, "Is there a formatted disk in it, with the door closed?");

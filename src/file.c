@@ -172,7 +172,7 @@ static session *session_open(zb_adapter *adapter, const options *o, int *exit_co
 /* Reading, writing and deleting need to know where this drive keeps things. */
 static bool known_drive(const session *s)
 {
-    if (s->drive.family != ZB_FAMILY_UNKNOWN) return true;
+    if (s->drive.family != ZB_FAMILY_UNKNOWN || s->drive.is_msd) return true;     /* the MSD has a 1541 kind of DOS */
     fputs("ZoomBlaster does not know this kind of drive, so it can only list its disks.\n", stderr);
     return false;
 }
