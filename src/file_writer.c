@@ -4,6 +4,8 @@
 #include "drivecode_1541.h"
 #include "log.h"
 #include "relative.h"
+#include "disk_transfer.h"
+#include "directory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -359,6 +361,167 @@ static bool can_write_fast(zb_disk_transfer *t)
     return drive->file_programs_fit > 0;
 }
 
+static bool is_jam(zb_result result);
+
+/* ---- the MSD on IEEE-488: ZoomBlaster writes the file's sectors itself ----
+ * Its DOS writes one sector at a time, at its own pace. So here ZoomBlaster
+ * does the DOS's work: it picks free sectors the way a 1541 does, writes the
+ * file there with the fast writer, and only then writes the BAM (18/0) and the
+ * directory entry. If anything goes wrong before that, the disk is as it was. */
+enum { DIRECTORY_TRACK = 18, BAM_TRACKS = 35, DATA_INTERLEAVE = 10, DIRECTORY_INTERLEAVE = 3 };
+
+typedef struct sector_plan {
+    uint8_t *bam;
+    int sectors_on[BAM_TRACKS + 1];
+} sector_plan;
+
+static uint8_t *sector_at(zb_disk_transfer *t, int track, int sector)
+{ return t->data + 256 * (size_t)zb_format_block(t->format, track, sector); }
+
+static bool is_free(const sector_plan *p, int track, int sector)
+{ return (p->bam[4 * track + 1 + sector / 8] >> (sector % 8)) & 1; }
+
+static void take(sector_plan *p, int track, int sector)
+{
+    p->bam[4 * track + 1 + sector / 8] &= (uint8_t)~(1u << (sector % 8));
+    p->bam[4 * track]--;
+}
+
+/* From SECTOR + INTERLEAVE on, round the track, the first free one; -1 if none. */
+static int free_sector_after(const sector_plan *p, int track, int sector, int interleave)
+{
+    int count = p->sectors_on[track];
+    if (!p->bam[4 * track]) return -1;
+    for (int i = 0, at = (sector + interleave) % count; i < count; i++, at = (at + 1) % count)
+        if (is_free(p, track, at)) return at;
+    return -1;
+}
+
+/* Like a 1541: the first block on the track nearest the directory, then on
+ * along that side, away from the directory; when that side is full, the other. */
+static bool next_free(sector_plan *p, int *track, int *sector)
+{
+    int found;
+    if (*track) {
+        if ((found = free_sector_after(p, *track, *sector, DATA_INTERLEAVE)) >= 0) { *sector = found; return true; }
+        int step = *track < DIRECTORY_TRACK ? -1 : 1;
+        for (int at = *track + step; at >= 1 && at <= BAM_TRACKS; at += step)
+            if ((found = free_sector_after(p, at, *sector, DATA_INTERLEAVE)) >= 0) { *track = at; *sector = found; return true; }
+    }
+    for (int distance = 1; distance < BAM_TRACKS; distance++) {
+        int below = DIRECTORY_TRACK - distance, above = DIRECTORY_TRACK + distance;
+        if (below >= 1 && (found = free_sector_after(p, below, 0, 0)) >= 0) { *track = below; *sector = found; return true; }
+        if (above <= BAM_TRACKS && (found = free_sector_after(p, above, 0, 0)) >= 0) { *track = above; *sector = found; return true; }
+    }
+    return false;
+}
+
+static zb_result write_by_sectors(zb_disk_transfer *t, const zb_new_file *file, zb_block_counter on_block, void *context, bool *handled)
+{
+    /* *handled: it did the job, or failed in a way that the DOS cannot mend. */
+    static const uint8_t types[] = { ['S'] = ZB_TYPE_SEQ, ['P'] = ZB_TYPE_PRG, ['U'] = ZB_TYPE_USR };
+    int blocks = zb_blocks_needed(file->size), free_blocks = 0, directory_sectors = 0, entry_track = 0, entry_sector = 0, entry_at = -1;
+    int last_directory = DIRECTORY_TRACK, last_directory_sector = 1, name_length = (int)strlen(file->name);
+    uint8_t (*places)[2] = NULL, track_18_places[3][2];
+    int track_18_count = 0;
+    sector_plan plan;
+    zb_result result;
+    *handled = false;
+    if (!zb_streams_single_sectors(t) || file->record_length || !file->size || strcmp(t->format->extension, "d64")) return ZB_OK;
+    if (file->type != 'S' && file->type != 'P' && file->type != 'U') return ZB_OK;
+    for (int track = 1; track <= BAM_TRACKS; track++) plan.sectors_on[track] = zb_format_sectors(t->format, track);
+
+    result = zb_start_sectors(t);
+    if (result == ZB_OK) result = zb_need_sector(t, DIRECTORY_TRACK, 0);
+    plan.bam = sector_at(t, DIRECTORY_TRACK, 0);
+    if (result == ZB_OK && (t->codes[zb_format_block(t->format, DIRECTORY_TRACK, 0)] != ZB_SECTOR_OK || plan.bam[0] != DIRECTORY_TRACK || plan.bam[2] != 0x41)) {
+        zb_log("the BAM is not the usual kind; the DOS writes this file");
+        zb_end_sectors(t, ZB_OK);
+        return ZB_OK;
+    }
+    /* The directory: a free entry, and no file with this name. */
+    for (int track = DIRECTORY_TRACK, sector = 1; result == ZB_OK && track == DIRECTORY_TRACK && sector < plan.sectors_on[DIRECTORY_TRACK]; ) {
+        const uint8_t *data;
+        if (++directory_sectors > plan.sectors_on[DIRECTORY_TRACK]) { result = ZB_DRIVE_ERROR; strcpy(t->drive->status_text, "71,DIR ERROR"); break; }
+        result = zb_need_sector(t, track, sector);
+        if (result != ZB_OK) break;
+        if (t->codes[zb_format_block(t->format, track, sector)] != ZB_SECTOR_OK) { result = ZB_DRIVE_ERROR; strcpy(t->drive->status_text, "20,READ ERROR"); break; }
+        data = sector_at(t, track, sector);
+        for (int i = 0; i < 8; i++) {
+            const uint8_t *entry = data + 32 * i;
+            int length = ZB_NAME_LENGTH;
+            if (!entry[2]) { if (entry_at < 0) { entry_track = track; entry_sector = sector; entry_at = 32 * i; } continue; }
+            while (length && entry[5 + length - 1] == 0xa0) length--;
+            if (length == name_length && !memcmp(entry + 5, file->name, (size_t)length)) {
+                strcpy(t->drive->status_text, "63,FILE EXISTS,00,00");
+                zb_end_sectors(t, ZB_OK);
+                *handled = true;
+                return ZB_DRIVE_ERROR;
+            }
+        }
+        last_directory = track; last_directory_sector = sector;
+        track = data[0]; sector = data[1];
+    }
+    result = zb_end_sectors(t, result);
+    if (result != ZB_OK) { *handled = true; return result; }
+
+    for (int track = 1; track <= BAM_TRACKS; track++) if (track != DIRECTORY_TRACK) free_blocks += plan.bam[4 * track];
+    if (free_blocks < blocks) { strcpy(t->drive->status_text, "72,DISK FULL,00,00"); *handled = true; return ZB_DRIVE_ERROR; }
+    if (entry_at < 0) {                                   /* one more directory sector */
+        int sector = free_sector_after(&plan, DIRECTORY_TRACK, last_directory_sector, DIRECTORY_INTERLEAVE);
+        uint8_t *last = sector_at(t, last_directory, last_directory_sector), *added;
+        if (sector < 0) { strcpy(t->drive->status_text, "72,DISK FULL,00,00"); *handled = true; return ZB_DRIVE_ERROR; }
+        take(&plan, DIRECTORY_TRACK, sector);
+        added = sector_at(t, DIRECTORY_TRACK, sector);
+        memset(added, 0, 256); added[1] = 0xff;
+        last[0] = DIRECTORY_TRACK; last[1] = (uint8_t)sector;
+        track_18_places[track_18_count][0] = DIRECTORY_TRACK; track_18_places[track_18_count++][1] = (uint8_t)last_directory_sector;
+        entry_track = DIRECTORY_TRACK; entry_sector = sector; entry_at = 0;
+    }
+
+    /* The file's sectors, chained */
+    places = malloc((size_t)blocks * sizeof *places);
+    if (!places) return ZB_OUT_OF_MEMORY;
+    for (int i = 0, track = 0, sector = 0; i < blocks; i++) {
+        next_free(&plan, &track, &sector);
+        take(&plan, track, sector);
+        places[i][0] = (uint8_t)track; places[i][1] = (uint8_t)sector;
+    }
+    for (int i = 0; i < blocks; i++) {
+        uint8_t *sector = sector_at(t, places[i][0], places[i][1]);
+        size_t from = (size_t)i * BLOCK, size = file->size - from < BLOCK ? file->size - from : BLOCK;
+        memset(sector, 0, 256);
+        if (i + 1 < blocks) { sector[0] = places[i + 1][0]; sector[1] = places[i + 1][1]; }
+        else { sector[0] = 0; sector[1] = (uint8_t)(size + 1); }
+        memcpy(sector + 2, file->data + from, size);
+    }
+    zb_log("writing \"%s\" with the fast writer: %d blocks from %d/%d, its entry at %d/%d", file->name, blocks, places[0][0], places[0][1], entry_track, entry_sector);
+    *handled = true;
+    result = zb_write_sectors(t, (const uint8_t (*)[2])places, blocks, NULL, NULL);
+    if (result == ZB_OK && on_block) on_block(context, blocks);
+    /* Stuck before the BAM and directory: the disk is as it was, so the DOS
+     * can try after the reset. */
+    if (is_jam(result)) *handled = false;
+
+    /* Only now that the file is there, the BAM and the directory may name it. */
+    if (result == ZB_OK && !zb_cancel_requested) {
+        uint8_t *entry = sector_at(t, entry_track, entry_sector) + entry_at;
+        memset(entry + 2, 0, 30);
+        entry[2] = (uint8_t)(0x80 | types[(unsigned char)file->type]);
+        entry[3] = places[0][0]; entry[4] = places[0][1];
+        memset(entry + 5, 0xa0, ZB_NAME_LENGTH);
+        memcpy(entry + 5, file->name, (size_t)name_length);
+        entry[30] = (uint8_t)blocks; entry[31] = (uint8_t)(blocks >> 8);
+        track_18_places[track_18_count][0] = DIRECTORY_TRACK; track_18_places[track_18_count++][1] = 0;
+        if (entry_track != last_directory || entry_sector != last_directory_sector || track_18_count == 1) {
+            track_18_places[track_18_count][0] = (uint8_t)entry_track; track_18_places[track_18_count++][1] = (uint8_t)entry_sector;
+        }
+        result = zb_write_sectors(t, (const uint8_t (*)[2])track_18_places, track_18_count, NULL, NULL);
+    }
+    free(places);
+    return result;
+}
+
 zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_counter on_block, void *context)
 {
     sending s = { t->drive, 0, file, on_block, context };
@@ -370,7 +533,14 @@ zb_result zb_write_file(zb_disk_transfer *t, const zb_new_file *file, zb_block_c
     zb_cancel_postponed = true;
     for (int attempt = 0; attempt < 3; attempt++) {
         zb_result cleaned = ZB_OK;
-        result = file->record_length ? write_relative_once(t, &s, fast, &made) : write_once(t, &s, fast, &made);
+        bool by_sectors = false;
+        if (attempt == 0) {
+            result = write_by_sectors(t, file, on_block, context, &by_sectors);
+            /* It never leaves half a file in the directory. */
+            if (by_sectors) { if (result == ZB_OK && zb_cancel_requested) result = ZB_CANCELLED; break; }
+        }
+        if (attempt || !is_jam(result))
+            result = file->record_length ? write_relative_once(t, &s, fast, &made) : write_once(t, &s, fast, &made);
         if (result == ZB_OK && zb_cancel_requested) result = ZB_CANCELLED;
         if (result == ZB_OK) break;
         zb_log("writing \"%s\" ended: %s", file->name, zb_result_text(result));

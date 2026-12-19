@@ -924,6 +924,102 @@ def _(n):
     disk = saved(n); r = Run(n, ["write", "--force", G64], **sim2031(disk=D64, save=disk, errors="12:4:2"))
     check(r, r.code == 1 and "Track 12 sector  4" in r.text, "say which one")
 
+# ---- MSD SD-2 on IEEE-488: an imitation of its DOS, its own programs for whole disks ----
+MSD = dict(drive="msd")
+@test("MSD on IEEE-488 detect")
+def _(n): r = Run(n, ["detect"], **MSD); check(r, r.code == 0 and "Device  8: MSD SD-2" in r.text, "find it")
+@test("MSD SD-1 on IEEE-488 detect")
+def _(n): r = Run(n, ["detect"], drive="msd1"); check(r, r.code == 0 and "Device  8: MSD SD-1" in r.text, "find it")
+@test("MSD on IEEE-488 detect, its DOS stops talking")
+def _(n): r = Run(n, ["detect"], msd_race=40, **MSD); check(r, r.code == 0 and "Device  8: MSD SD-2" in r.text, "find it anyway")
+@test("MSD on IEEE-488 bus test")
+def _(n): r = Run(n, ["ieee-test"], tool=drive_program, disk=D64, **MSD); check(r, r.code == 0 and "The test passed" in r.text and "0 of 256 bytes wrong" in r.text, "both ways")
+@test("MSD on IEEE-488 fast read")
+def _(n): r = Run(n, ["read"], "a.d64", disk=D64, **MSD); perfect(r, d64); is_fast(r, 90); check(r, "best pace" not in r.text, "no tuning")
+@test("MSD on IEEE-488 fast read, its DOS stops talking")
+def _(n): r = Run(n, ["read"], "a.d64", disk=D64, msd_race=30, **MSD); perfect(r, d64); is_fast(r, 120)
+@test("MSD on IEEE-488 bad sectors, fast")
+def _(n): bad_sectors(Run(n, ["read", "--retries", "1"], "a.d64", disk=D64, errors=BAD, **MSD))
+@test("MSD on IEEE-488 a dead track, fast")
+def _(n):
+    r = Run(n, ["read", "--retries", "0"], "a.d64", disk=D64, errors=",".join(f"25:{s}:3" for s in range(18)), **MSD); check(r, r.code == 1 and "18 bad sectors" in r.text, "report the track")
+@test("MSD on IEEE-488 read, cancelled")
+def _(n): r = Run(n, ["read"], "a.d64", disk=D64, cancel_ms=20000, **MSD); check(r, r.code == 4 and os.path.exists(r.path + ".partial"), "stop cleanly")
+@test("MSD on IEEE-488 fast write over a used disk")
+def _(n): disk = saved(n); r = Run(n, ["write", "--force", G64], disk=D64, save=disk, **MSD); wrote(r, 683); is_fast(r, 150); check(r, "Writing again" not in r.text and "stopped answering" not in r.text, "every sector right the first time"); on_disk(n, disk, g64, **MSD)
+@test("MSD on IEEE-488 fast write, its DOS stops talking")
+def _(n): disk = saved(n); r = Run(n, ["write", G64], answer="yes\n", disk=D64, save=disk, msd_race=40, **MSD); wrote(r, 683); check(r, 'called "' in r.text, "read the old name first"); on_disk(n, disk, g64, **MSD)
+@test("MSD on IEEE-488 write protected disk")
+def _(n): disk = saved(n); refused(Run(n, ["write", "--force", G64], disk=D64, protected=1, save=disk, **MSD), "write protected"); on_disk(n, disk, d64, **MSD)
+@test("MSD on IEEE-488 write, a spot that cannot be found")
+def _(n):
+    disk = saved(n); r = Run(n, ["write", "--force", G64], disk=D64, save=disk, errors="12:4:2", **MSD)
+    check(r, r.code == 1 and "Track 12 sector  4" in r.text, "say which one")
+
+def msd_bam_problem(image):
+    """What is wrong with a 1541-style disk's BAM, or None: every sector that a
+    file or the directory uses is marked used, and only those."""
+    spt = [21] * 17 + [19] * 7 + [18] * 6 + [17] * 5
+    first = [sum(spt[:t]) for t in range(36)]
+    sector = lambda t, s: image[(first[t - 1] + s) * 256:(first[t - 1] + s + 1) * 256]
+    used = {(18, 0)}; t, s = 18, 1
+    while t:
+        if (t, s) in used: return "the directory goes round in a circle"
+        used.add((t, s)); d = sector(t, s)
+        for i in range(8):
+            e = d[32 * i:32 * i + 32]
+            if not e[2] & 0x80: continue
+            ft, fs, count = e[3], e[4], 0
+            while ft:
+                if (ft, fs) in used: return f"{ft}/{fs} used twice"
+                used.add((ft, fs)); b = sector(ft, fs); count += 1; ft, fs = b[0], b[1]
+            if count != e[30] + 256 * e[31]: return f"a file has {count} blocks, its entry says {e[30]}"
+        t, s = d[0], d[1]
+    bam = sector(18, 0)
+    for t in range(1, 36):
+        free = 0
+        for s in range(spt[t - 1]):
+            is_free = bam[4 * t + 1 + s // 8] >> (s % 8) & 1; free += is_free
+            if is_free == ((t, s) in used): return f"{t}/{s} is marked {'free' if is_free else 'used'}"
+        if free != bam[4 * t]: return f"track {t} says {bam[4 * t]} free, but {free} are"
+    return None
+
+def empty_msd_disk(name):
+    """A 1541-style disk with an empty directory, as the MSD formats it."""
+    spt = [21] * 17 + [19] * 7 + [18] * 6 + [17] * 5
+    image = bytearray(174848); bam = sum(spt[:17]) * 256
+    image[bam:bam + 4] = bytes([18, 1, 0x41, 0])
+    for t in range(1, 36):
+        free = [s for s in range(spt[t - 1]) if t != 18 or s > 1]
+        bits = sum(1 << s for s in free)
+        image[bam + 4 * t:bam + 4 * t + 4] = bytes([len(free), bits & 255, bits >> 8 & 255, bits >> 16])
+    image[bam + 0x90:bam + 0xab] = b"MSD TEST".ljust(16, b"\xa0") + b"\xa0\xa0AB\xa02A\xa0\xa0\xa0\xa0"
+    image[bam + 256 + 1] = 0xff
+    path = os.path.join(folder, name); open(path, "wb").write(image); return path
+@test("MSD on IEEE-488 file write and read back, its DOS stops talking")
+def _(n):
+    text = generator.randbytes(9000)
+    source = os.path.join(PC, "msdfile.seq"); open(source, "wb").write(text)
+    disk = saved(n); empty = empty_msd_disk("msd_empty.d64")
+    r = Run(n, ["write", source], tool=file_program, cwd=PC, disk=empty, save=disk, msd_race=3, **MSD)
+    check(r, r.code == 0 and "matches" in r.text, "written and checked")
+    is_fast(r, 45)
+    # Nine more, so the directory needs a second sector; then the BAM must still be right.
+    small = []
+    for i in range(9):
+        small.append(os.path.join(PC, f"msdsmall{i}.prg")); open(small[-1], "wb").write(generator.randbytes(100 + 600 * i))
+    more = saved(n + " more")
+    r = Run(n, ["write"] + small, tool=file_program, cwd=PC, disk=disk, save=more, msd_race=3, **MSD)
+    check(r, r.code == 0 and "10 files" not in r.text and "9 files on the disk match" in r.text, "nine more written")
+    check(r, msd_bam_problem(open(more, "rb").read()) is None, "BAM and directory agree: " + str(msd_bam_problem(open(more, "rb").read())))
+    open(small[0], "wb").write(generator.randbytes(3000))
+    replaced = saved(n + " replaced")
+    r = Run(n, ["write", "--force", small[0]], tool=file_program, cwd=PC, disk=more, save=replaced, msd_race=3, **MSD)
+    check(r, r.code == 0 and "matches" in r.text and msd_bam_problem(open(replaced, "rb").read()) is None, "replaced, and the BAM still agrees")
+    back = os.path.join(folder, n.replace(" ", "_") + "_back"); os.mkdir(back)
+    r = Run(n, ["read", "--to", back, "MSDFILE"], tool=file_program, disk=disk, msd_race=3, **MSD)
+    check(r, r.code == 0 and open(os.path.join(back, "MSDFILE.seq"), "rb").read() == text, "read back the same")
+
 def run_one(entry):
     name, rom, function = entry
     if rom == "1571" and not options.rom1571: return name, "skipped (no 1571 ROM)"

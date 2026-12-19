@@ -311,6 +311,7 @@ static zb_result look_at_msd(zb_drive *drive)
     if (jiffy) sscanf(jiffy + 4, " %7[0-9.]", version);
     drive->units = second ? 2 : 1;
     drive->is_msd = true;
+    if (drive->adapter->is_ieee488) drive->memory_byte_by_byte = drive->stops_mid_answer = true;
     snprintf(drive->model, sizeof drive->model, "MSD SD-%d%s%s", drive->units, jiffy ? " with JiffyDOS " : "", version);
     return ZB_OK;
 }

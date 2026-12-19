@@ -8,6 +8,8 @@ typedef struct cpu6502 {
     uint8_t a, x, y, stack_pointer, status;
     uint16_t program_counter;
     uint64_t cycles;
+    int rockwell;                        /* also rmb, smb, bbr and bbs, as on the MSD's 6511Q */
+    uint8_t (*read_latch)(void *owner, uint16_t address);  /* what rmb and smb change: a port's own setting, not its wires */
     void *owner;
     uint8_t (*read)(void *owner, uint16_t address);
     void (*write)(void *owner, uint16_t address, uint8_t value);

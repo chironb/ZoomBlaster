@@ -80,15 +80,16 @@ static zb_result identify(zb_adapter *adapter, zb_drive *drive)
  * --device. */
 enum { FIRST_USUAL_DEVICE = 8, LAST_USUAL_DEVICE = 15 };
 
-/* The MSD's IEEE-488 port and the ZoomFloppy are too quick for each other:
- * now and then the MSD sends one byte and then decides nobody is listening.
- * Until there is a way around that, say so and point to the serial port. */
+/* The MSD's DOS and the ZoomFloppy are too quick for each other on IEEE-488:
+ * now and then the DOS sends one byte and then decides nobody is listening
+ * (see drivecode/msdbus.inc). Whole disks go with ZoomBlaster's own programs,
+ * which do not have that trouble; everything else still goes through the DOS. */
 static void warn_about_bus(const zb_drive *drive)
 {
     if (!drive->is_msd || !drive->adapter->is_ieee488) return;
-    fprintf(stderr, "Warning: the %s does not work reliably on its IEEE-488 port with ZoomBlaster yet.\n"
-                    "It often stops answering, and ZoomBlaster has to reset it, which is slow.\n"
-                    "For now, connect it with a serial (IEC) cable instead.\n", drive->model);
+    fprintf(stderr, "Note: on IEEE-488 the %s's own DOS now and then stops in the middle of an answer,\n"
+                    "so some steps wait a second or two. Disks and files are read and written by ZoomBlaster's\n"
+                    "own programs, at full speed; REL files and disk commands still go through the drive's DOS.\n", drive->model);
 }
 
 static int detect(zb_adapter *adapter, const common_options *o)

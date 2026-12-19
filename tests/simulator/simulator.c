@@ -402,7 +402,7 @@ static void sim_close(zb_transport *t)
     if (save && drive_kind == DRIVE_1581 && !drive1581_save(&simulated_1581, save)) fail("cannot save the disk");
     if (save && drive_kind == DRIVE_IEEE) {
         FILE *file = fopen(save, "wb");
-        size_t size = ieee_drive.sides == 2 ? 1066496 : 533248;
+        size_t size = ieee_drive.msd ? 174848 : ieee_drive.sides == 2 ? 1066496 : 533248;
         if (!file || fwrite(ieee_drive.image[0], 1, size, file) != size || fclose(file)) fail("cannot save the disk");
     }
     if (getenv("ZB_SIM_STATS"))
@@ -446,9 +446,13 @@ static void scene(void)
         ieee_drive.device_number = device;
         ieee_drive.job_delay_us = setting_ms("ZB_SIM_JOB_MS") ? setting_ms("ZB_SIM_JOB_MS") : 20000;
         ieee_drive.shaky_percent = (unsigned)atoi(setting("ZB_SIM_SHAKY", "70"));
-        /* sfd1001, 8250, 8050 (with DOS 2.5) or 8050-27 (with DOS 2.7) */
-        ieee_drive.sides = strncmp(kind, "8050", 4) ? 2 : 1;
-        ieee_drive.drives = strcmp(kind, "sfd1001") ? 2 : 1;
+        /* sfd1001, 8250, 8050 (with DOS 2.5) or 8050-27 (with DOS 2.7);
+         * or msd (an SD-2) and msd1 (an SD-1) on IEEE-488 */
+        ieee_drive.msd = !strncmp(kind, "msd", 3);
+        ieee_drive.msd_race_percent = (unsigned)atoi(setting("ZB_SIM_MSD_RACE", "0"));
+        ieee_drive.msd_decode_us = setting_ms("ZB_SIM_MSD_DECODE_US") ? setting_ms("ZB_SIM_MSD_DECODE_US") / 1000 : 4000;
+        ieee_drive.sides = strncmp(kind, "8050", 4) && !ieee_drive.msd ? 2 : 1;
+        ieee_drive.drives = strcmp(kind, "sfd1001") && strcmp(kind, "msd1") ? 2 : 1;
         ieee_drive.rom_magic = strcmp(kind, "8050") ? 0xc611 : 0xf2e9;
         ieee_drive.dos_checksums[0] = strcmp(kind, "8050") ? 0x0073b8b2 : 0x3cbd2756;
         ieee_drive.dos_checksums[1] = strcmp(kind, "8050") ? 0xde9b6132 : 0xc7532d90;
@@ -458,12 +462,12 @@ static void scene(void)
         ieee_drive.odd_dos = getenv("ZB_SIM_ODD_DOS") != NULL;
         drive_ieee_make_roms(&ieee_drive);
         ieee_drive.freeze_at_block = strtoull(setting("ZB_SIM_FREEZE_BLOCK", "0"), NULL, 10);
-        size = ieee_drive.sides == 2 ? 1066496 : 533248;
+        size = ieee_drive.msd ? 174848 : ieee_drive.sides == 2 ? 1066496 : 533248;
     }
     for (const char *p = setting("ZB_SIM_ERRORS", ""); sscanf(p, "%d:%d:%d%n", &track, &sector, &code, &used) == 3; ) {
         int block = sector;
         for (int t = 1; t < track; t++)
-            block += drive_kind == DRIVE_1541 || drive_kind == DRIVE_2031 ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
+            block += drive_kind == DRIVE_1541 || drive_kind == DRIVE_2031 || ieee_drive.msd ? ((t - 1) % 35 < 17 ? 21 : (t - 1) % 35 < 24 ? 19 : (t - 1) % 35 < 30 ? 18 : 17)
                    : drive_kind == DRIVE_1581 ? 40 : ((t - 1) % 77 < 39 ? 29 : (t - 1) % 77 < 53 ? 27 : (t - 1) % 77 < 64 ? 25 : 23);
         errors[block] = (uint8_t)code;
         p += used; if (*p == ',') p++;

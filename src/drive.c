@@ -133,8 +133,10 @@ zb_result zb_drive_close(zb_drive *drive, int channel)
 /* Reads up to `length` bytes; returns how many came. */
 static int receive_from(zb_drive *drive, int channel, uint8_t *data, int length, int timeout_ms)
 {
-    zb_result result = address(drive, BUS_TALK, BUS_CHANNEL | channel, timeout_ms);
+    zb_result result;
     int got;
+    if (drive->stops_mid_answer) return zb_drive_read_text(drive, channel, data, length);
+    result = address(drive, BUS_TALK, BUS_CHANNEL | channel, timeout_ms);
     if (result != ZB_OK) return result;
     got = zb_bus_read(drive->adapter, data, length, timeout_ms);
     if (got < 0) return got;
@@ -171,21 +173,43 @@ zb_result zb_drive_read_channel(zb_drive *drive, int channel, uint8_t *data, int
     return got == length ? ZB_OK : ZB_DRIVE_SILENT;
 }
 
+/* The MSD's DOS on IEEE-488 now and then stops talking after a byte (see
+ * drivecode/msdbus.inc). The ZoomFloppy has that byte, but the DOS thinks
+ * it was not taken: asked again, it starts with the same byte. A read that
+ * ends without the last-byte signal has already waited for the adapter's
+ * timeout, far longer than the DOS ever needs for a byte, so it stopped:
+ * TALK again and drop the repeated byte. */
+enum { MAX_RESTARTS = 64 };
+static zb_result restart_talking(zb_drive *drive, int channel, int *restarts)
+{
+    uint8_t repeated;
+    int got;
+    zb_result result;
+    if (++*restarts > MAX_RESTARTS) return ZB_DRIVE_SILENT;
+    zb_log("the drive stopped in the middle of its answer: asking again");
+    result = release(drive, UNTALK);
+    if (result == ZB_OK) result = address(drive, BUS_TALK, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
+    if (result != ZB_OK) return result;
+    got = zb_bus_read(drive->adapter, &repeated, 1, ZB_PATIENCE_DISK_MS);
+    return got < 0 ? (zb_result)got : got == 1 ? ZB_OK : ZB_DRIVE_SILENT;
+}
+
 int zb_drive_read_text(zb_drive *drive, int channel, uint8_t *data, int size)
 {
     /* One TALK for all of it: the adapter's reads end early at the last byte. */
     zb_result result = address(drive, BUS_TALK, BUS_CHANNEL | channel, ZB_PATIENCE_DISK_MS);
-    int total = 0;
+    int total = 0, restarts = 0;
     if (result != ZB_OK) return result;
     while (total < size) {
         int wanted = size - total < 256 ? size - total : 256, last;
         int got = zb_bus_read(drive->adapter, data + total, wanted, ZB_PATIENCE_DISK_MS);
         if (got < 0) return got;
         total += got;
-        if (got < wanted) break;
+        if (got < wanted && !drive->stops_mid_answer) break;
         last = zb_bus_was_last(drive->adapter);
         if (last < 0) return last;
         if (last) break;
+        if (got < wanted && (result = restart_talking(drive, channel, &restarts)) != ZB_OK) return result;
     }
     result = release(drive, UNTALK);
     return result == ZB_OK ? total : (int)result;
@@ -208,7 +232,7 @@ int zb_drive_read_memory_byte(zb_drive *drive, unsigned where)
 zb_result zb_drive_read_memory(zb_drive *drive, unsigned where, uint8_t *data, int length)
 {
     while (length > 0) {
-        int size = length < 64 ? length : 64, got;
+        int size = drive->memory_byte_by_byte ? 1 : length < 64 ? length : 64, got;
         if (size > 256 - (int)(where & 255)) size = 256 - (int)(where & 255);
         if (size == '\r') size--;
         uint8_t command[6] = { 'M', '-', 'R', (uint8_t)where, (uint8_t)(where >> 8), (uint8_t)size };
@@ -217,6 +241,10 @@ zb_result zb_drive_read_memory(zb_drive *drive, unsigned where, uint8_t *data, i
         got = zb_drive_read_text(drive, 15, data, size);
         if (got < 0) return (zb_result)got;
         if (!got) return ZB_DRIVE_SILENT;
+        /* The MSD's DOS on IEEE-488 now and then stops after a byte and
+         * leaves the ZoomFloppy waiting (see drivecode/msdbus.inc). A single
+         * byte comes through every time, so from now on ask for one at a time. */
+        if (got < size && drive->adapter->is_ieee488) drive->memory_byte_by_byte = true;
         data += got; where += (unsigned)got; length -= got;
     }
     return ZB_OK;

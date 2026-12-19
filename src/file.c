@@ -526,6 +526,22 @@ static zb_result compare_files(session *s, const options *o, outgoing *files, in
     return zb_end_sectors(&s->transfer, result);
 }
 
+/* The MSD on IEEE-488: its DOS's listing stops now and then, a second or two
+ * each time, but the BAM came with the directory track, so it says it all. */
+static bool title_from_bam(session *s, zb_disk_title *title)
+{
+    zb_disk_transfer *t = &s->transfer;
+    int block = zb_format_block(t->format, 18, 0), free_blocks = 0;
+    const uint8_t *bam = t->data + 256 * (size_t)block;
+    if (!zb_streams_single_sectors(t) || strcmp(t->format->extension, "d64") || t->codes[block] != ZB_SECTOR_OK || bam[0] != 18 || bam[2] != 0x41) return false;
+    for (int track = 1; track <= 35; track++) if (track != 18) free_blocks += bam[4 * track];
+    zb_disk_text(title->name, bam + 0x90, 16);
+    zb_disk_text(title->id, bam + 0xa2, 2);
+    title->blocks_free = free_blocks;
+    zb_log("disk \"%s\", ID \"%s\", %d blocks free, from the BAM", title->name, title->id, title->blocks_free);
+    return true;
+}
+
 /* Checks everything that can be checked before the disk is changed. Returns -1
  * to carry on, or an exit code. */
 static int check_disk(session *s, const options *o, outgoing *files, int count)
@@ -535,7 +551,7 @@ static int check_disk(session *s, const options *o, outgoing *files, int count)
     int protected_disk = zb_drive_is_write_protected(&s->drive), needed = 0, freed = 0, clashes = 0;
     if (protected_disk == 1) return zb_explain_write_protected("Nothing was written.");
     result = protected_disk < 0 ? (zb_result)protected_disk : zb_end_sectors(&s->transfer, load_directory(s));
-    if (result == ZB_OK) result = zb_read_disk_title(&s->drive, &title, true);
+    if (result == ZB_OK && !title_from_bam(s, &title)) result = zb_read_disk_title(&s->drive, &title, true);
     if (result != ZB_OK) return stopped(s, result);
     if (s->directory.damaged) { fputs("Nothing was written, because this disk is damaged.\n", stderr); return EXIT_FAILED; }
     for (int i = 0; i < count; i++) {

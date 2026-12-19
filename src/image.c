@@ -383,7 +383,7 @@ static int read_disk(zb_adapter *adapter, const options *o)
     screen.live = zb_system_is_screen() && !o->common.verbose;
 
     printf("Device %d: %s\nReading a %s into %s\n", drive.device, drive.model, format->description, o->filename);
-    explain_tuning(adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031) || !reader.allow_fast);
+    explain_tuning(adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031 && !drive.is_msd) || !reader.allow_fast);
     fflush(stdout);
     started = adapter->transport->now_ms(adapter->transport);
     result = zb_read_disk(&reader);
@@ -480,7 +480,7 @@ static int write_disk(zb_adapter *adapter, const options *o)
     }
     printf("Device %d: %s\nWriting %s, a %s called \"%s\" (ID %s)\n", drive.device, drive.model, o->filename, format->description, name, id);
     if (marked_bad) printf("Note: %d sector%s could not be read when this image was made. The new disk gets zeros there.\n", marked_bad, marked_bad == 1 ? "" : "s");
-    explain_tuning(drive.adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031) || o->standard_speed);
+    explain_tuning(drive.adapter, (drive.family != ZB_FAMILY_8050 && drive.family != ZB_FAMILY_8250 && drive.family != ZB_FAMILY_4040 && drive.family != ZB_FAMILY_2031 && !drive.is_msd) || o->standard_speed);
     exit_code = agree_to_erase(&drive, o, &before, &readable);
     if (exit_code >= 0) goto done;
     exit_code = EXIT_FAILED;

@@ -1,0 +1,58 @@
+; ZoomBlaster: tests the MSD's IEEE-488 port with ZoomBlaster's own
+; handshake. Started with M-E at $4800. Takes 256 bytes, then sends PAGES
+; pages of the DOS's ROM from $C000 and the 256 bytes back, then returns to
+; the DOS. Nothing on the disk is touched.
+;
+; Listening comes first because of the ZoomFloppy: after it has read bytes
+; it holds NRFD and NDAC itself until the next ATN, so it can only write
+; again after a command. It also keeps back the last byte of each write
+; until the next one, so the PC sends one byte more than is taken.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+
+	.setcpu "65C02"
+	*=$4800
+COPY	= $4a00		; buffer 10 of the DOS, free when no file is open
+
+	jmp start
+pages	.byte 16	; $4803: changed by ZoomBlaster
+
+start	php
+	sei
+	tsx
+	stx stack
+	lda $02
+	sta port_c
+	jsr listen
+	ldy #0
+take	jsr get
+	sta COPY,y
+	iny
+	bne take
+	jsr talk
+rom	lda $c000,y
+source	= *-1
+	jsr send
+	iny
+	bne rom
+	inc source
+	dec pages
+	bne rom
+give	lda COPY,y
+	jsr send
+	iny
+	bne give
+abort	ldx stack
+	txs
+	lda #$ff	; let go of the bus, as before
+	sta $01
+	rmb3 $03
+	lda port_c
+	sta $02
+	plp
+	rts
+
+	.include "msdbus.inc"
+
+stack	.byte 0
+port_c	.byte 0

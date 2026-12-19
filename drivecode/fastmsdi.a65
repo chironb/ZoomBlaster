@@ -1,0 +1,193 @@
+; ZoomBlaster: reads a whole disk for the PC with an MSD SD-1 or SD-2 on
+; IEEE-488. Started with M-E at $4800, after the PC has set the bytes at
+; $4803 to $4819.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; The MSD has one processor, which runs the disk jobs in its interrupt: a job
+; code at $4C00+n, the track and sector at $4C0C+n and $4C18+n, for the buffer
+; at $4000+$100*n. A read job waits for its sector to come round, so this
+; program asks for one sector at a time, in buffer 7, and picks the first
+; sector not yet read that is at least SKIP sectors after the last one: the
+; one that comes round just after the sector before is decoded and sent.
+; While it sends a sector the interrupts are off, so the PC gets a whole
+; sector or nothing yet. A sector that reads wrong gets two more goes.
+;
+; Each sector goes to the PC as soon as it is read, in any order within its
+; track: track, sector, the job's answer (1 = fine), then 256 bytes. The
+; tracks come in order, and the program ends after the last one. ATN stops it
+; at any time. The bytes go with ZoomBlaster's own handshake (msdbus.inc).
+
+	.setcpu "65C02"
+	*=$4800
+SLOT	= 7
+JOBS	= $4c00
+TRACKS	= $4c0c
+SECTORS	= $4c18
+BUFFER	= $4700
+NO_SYNC	= 3
+RETRIES	= 2		; more goes at a sector that read wrong
+
+	jmp start
+drive	.byte 0		; $4803: 0 or 1
+	.word 0		; $4804: not used
+first	.byte 1		; $4806
+last	.byte 35	; $4807
+skip	.byte 8		; $4808: from one sector to the next asked for
+zones	.byte 17, 21, 24, 19, 30, 18, 42, 17, 0, 0, 0, 0, 0, 0, 0, 0
+		; $4809: last track of a zone, its sectors
+turn	.byte 4		; $4819: more, from the last sector of a track to the next track's first
+
+start	php
+	sei
+	tsx
+	stx stack
+	lda $02
+	sta port_c
+	lda #0
+	sta sector
+	lda first
+	jsr newtrack
+	jsr queue
+	jsr talk
+
+wait	bbs2 $00,abortjump	; ATN
+	lda answer	; a dead track: the rest is not read
+	bne ready
+	cli
+	lda JOBS+SLOT
+	bmi wait
+	sei
+	cmp #1
+	bne notfine
+	inc fine
+	bne ready
+notfine	cmp #NO_SYNC
+	beq nosync1
+	dec tries	; try again, as the DOS would
+	bmi ready
+	jsr ask
+	jmp wait
+abortjump
+	jmp abort
+nosync1	inc nosync
+ready	sei		; no jobs until the sector is sent
+	pha
+	jsr talk	; the job took port B for the disk
+	lda track
+	jsr send
+	lda sector
+	jsr send
+	pla
+	jsr send
+	ldy #0
+loop	lda BUFFER,y
+	jsr send
+	iny
+	bne loop
+	ldx sector	; done
+	lda #1
+	sta done,x
+	dec left
+	bne more
+	lda last	; the track is done
+	cmp track
+	beq finish
+	lda sector
+	clc
+	adc turn
+	sta sector
+	lda track
+	clc
+	adc #1
+	jsr newtrack
+more	jsr queue
+	jmp wait
+
+abort
+finish	sei
+	ldx stack
+	txs
+	lda #$ff	; let go of the bus, as before
+	sta $01
+	rmb3 $03
+	lda port_c
+	sta $02
+	plp
+	rts
+
+; A = the track: how many sectors, none read yet.
+newtrack
+	sta track
+	ldx #0
+newtrack1
+	cmp zones,x
+	beq newtrack2
+	bcc newtrack2
+	inx
+	inx
+	cpx #16
+	bne newtrack1
+newtrack2
+	lda zones+1,x
+	sta count
+	sta left
+	ldx #31
+	lda #0
+	sta nosync
+	sta fine
+newtrack3
+	sta done,x
+	dex
+	bpl newtrack3
+	rts
+
+; Asks for the first sector not read yet that is at least SKIP after the last.
+queue	lda sector
+	clc
+	adc skip
+queue1	cmp count
+	bcc queue2
+	sbc count
+	bcs queue1
+queue2	tax
+	lda done,x
+	beq queue3
+	inx
+	txa
+	bne queue1
+queue3	stx sector
+	lda #0
+	sta answer
+	lda fine	; a dead track: no more looking
+	bne look
+	lda nosync
+	cmp #3
+	bcc look
+	lda #NO_SYNC
+	sta answer
+	rts
+look	lda #RETRIES
+	sta tries
+ask	lda track
+	sta TRACKS+SLOT
+	lda sector
+	sta SECTORS+SLOT
+	lda #$80	; read
+	ora drive
+	sta JOBS+SLOT
+	rts
+
+	.include "msdbus.inc"
+
+stack	.byte 0
+port_c	.byte 0
+track	.byte 0
+count	.byte 0
+left	.byte 0
+sector	.byte 0
+answer	.byte 0
+nosync	.byte 0
+fine	.byte 0
+tries	.byte 0
+done	.res 32

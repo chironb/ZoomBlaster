@@ -23,6 +23,8 @@ typedef struct zb_drive {
     zb_drive_family family;
     char model[64];
     bool is_msd;                   /* MSD SD-1 or SD-2 */
+    bool memory_byte_by_byte;      /* on IEEE-488 it stops between bytes (the MSD): M-R one byte at a time */
+    bool stops_mid_answer;         /* the MSD on IEEE-488: its DOS may stop talking after a byte, and repeat it when asked again */
     int units, sides;              /* drives in the box, sides it uses; 0: not known */
     unsigned rom_signature;
     char greeting[40];             /* how its DOS introduces itself, "" if not known */

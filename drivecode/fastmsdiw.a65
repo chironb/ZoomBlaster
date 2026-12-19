@@ -1,0 +1,217 @@
+; ZoomBlaster: writes a whole disk for the PC with an MSD SD-1 or SD-2 on
+; IEEE-488. Started with M-E at $4800, after the PC has set the drive at
+; $4803.
+;
+; SPDX-License-Identifier: GPL-2.0-or-later
+;
+; It listens for sectors: track, sector, then 256 bytes; track 0 ends. Each
+; one goes to buffer 7 and is written like the DOS's own write job does it,
+; with the DOS's own routines: motor, head, a header to know the disk is
+; there, the checksum, the conversion to GCR, then finding the sector's
+; header and writing behind it. It leaves out the DOS's check that reads the
+; sector back on the next turn of the disk: reading the whole disk back
+; afterwards is the real check. The DOS does its jobs with interrupts off
+; and waits in loops, so this does the same, without its job queue. The PC
+; sends the sectors in the order that suits the disk.
+;
+; At the end it talks once: how many jobs went wrong, whether there were more
+; than it kept, then 48 times track, sector and the job's answer. After
+; "write protect on" (8) it takes the rest but writes nothing more. ATN stops
+; it at any time. The bytes go with ZoomBlaster's own handshake (msdbus.inc).
+
+	.setcpu "65C02"
+	*=$4800
+SLOT	= 7
+JOBS	= $4c00
+TRACKS	= $4c0c
+SECTORS	= $4c18
+BUFFER	= $4700
+KEPT	= 48
+PROTECTED = 8
+NOT_FOUND = 2
+; In the DOS (MSD DOS 2.3; checked by the PC before)
+DRIVE_NOW = $b0		; the drive the routines work on
+BUFPTR	= $42		; the buffer they work on, and the GCR overflow at $4f00
+OVERFLOW = $75
+JOBSLOT	= $4ea9
+JOBDRIVE = $4ea8
+JOBCODE	= $4eab
+JOBTRACK = $4ea5
+JOBSECTOR = $4ea6
+JOBCHECK = $4ea3	; the data's checksum
+TRIES	= $4cef
+TRIES2	= $4eb3
+GCR	= $4eb1		; the buffer holds GCR
+DISK_ID	= $4c24		; per drive, $4c24 and $4c26
+HEADER_ID = $4c28	; of the header just read, $4c28 and $4c29
+TIMER	= $1a		; the DOS sets it back to $27 after its jobs
+MOTOR	= $f733
+SEEK	= $f693		; A = track
+FOR_DISK = $fe1a	; port B to the disk
+ANY_HEADER = $f321	; carry: none, A says why
+PROTECT	= $f7ef		; zero: write protected
+CHECKSUM = $f52a
+TO_GCR	= $fb28
+WRITE	= $f4dc		; finds the sector's header and writes; A = 0 or why not
+FROM_GCR = $f533	; the buffer back from GCR; clears GCR
+
+	jmp start
+drive	.byte 0		; $4803: 0 or 1
+
+start	php
+	sei
+	tsx
+	stx stack
+	lda $02
+	sta port_c
+	lda #0
+	sta failed
+	sta more
+	sta protect
+	jsr listen
+
+record	jsr get		; track
+	bne gottrack
+	jmp finished	; track 0: the end (the PC's spare byte is not taken)
+gottrack
+	sta TRACKS+SLOT
+	jsr get
+	sta SECTORS+SLOT
+	ldy #0
+loop	jsr get
+	sta BUFFER,y
+	iny
+	bne loop
+	lda protect	; nothing more is written
+	bne record
+	jsr write_sector
+	pha
+	jsr listen	; the disk had port B
+	pla
+	cmp #2		; 0 and 1 mean it was written
+	bcc record
+	cmp #PROTECTED
+	bne keep
+	sta protect
+keep	ldx failed
+	cpx #KEPT
+	bcc keep1
+	inc more
+	bcs record
+keep1	pha
+	txa
+	asl
+	adc failed
+	tax
+	lda TRACKS+SLOT
+	sta kept,x
+	lda SECTORS+SLOT
+	sta kept+1,x
+	pla
+	sta kept+2,x
+	inc failed
+	jmp record
+
+finished
+	jsr tidy
+	jsr talk
+	lda failed
+	jsr send
+	lda more
+	jsr send
+	ldy #0
+tell	lda kept,y
+	jsr send
+	iny
+	cpy #KEPT*3
+	bne tell
+	jmp abort
+
+; End like the DOS's own job does: the buffer back from GCR, so the DOS
+; finds buffer 7 as its own jobs leave it.
+tidy	lda GCR
+	beq tidy1
+	lda #>BUFFER
+	sta BUFPTR+1
+	jsr FROM_GCR
+tidy1	lda #0
+	sta TRIES2
+	rts
+
+; Like the DOS's write job ($90) for buffer 7, up to its check. A = the job's
+; answer: 1 written, 2 no header for the sector, 3 no disk, 8 protected.
+write_sector
+	lda #SLOT
+	sta JOBSLOT
+	lda drive
+	sta DRIVE_NOW
+	sta JOBDRIVE
+	lda #$10
+	sta JOBCODE
+	lda TRACKS+SLOT
+	sta JOBTRACK
+	lda SECTORS+SLOT
+	sta JOBSECTOR
+	jsr MOTOR
+	lda #>BUFFER
+	sta BUFPTR+1
+	lda #$4f
+	sta OVERFLOW+1
+	lda #0
+	sta OVERFLOW
+	sta BUFPTR
+	sta GCR
+	lda JOBTRACK
+	jsr SEEK
+	lda #2
+	sta TRIES2
+	sta TRIES
+	jsr FOR_DISK
+	jsr ANY_HEADER
+	bcs answer
+	ldy JOBDRIVE
+	lda DISK_ID,y	; another disk's ID: the DOS says 11; the PC takes it as 2
+	cmp HEADER_ID
+	bne other
+	lda DISK_ID+2,y
+	cmp HEADER_ID+1
+	bne other
+	jsr PROTECT
+	bne free
+	lda #PROTECTED
+	bne answer
+free	jsr FOR_DISK
+	jsr CHECKSUM
+	sta JOBCHECK
+	jsr TO_GCR
+	jsr WRITE
+	bne answer
+	lda #1
+answer	pha
+	lda #$27
+	sta TIMER
+	pla
+	rts
+other	lda #NOT_FOUND
+	bne answer
+
+abort	sei
+	jsr tidy
+	ldx stack
+	txs
+	lda #$ff	; let go of the bus, as before
+	sta $01
+	rmb3 $03
+	lda port_c
+	sta $02
+	plp
+	rts
+
+	.include "msdbus.inc"
+
+stack	.byte 0
+port_c	.byte 0
+failed	.byte 0
+more	.byte 0
+protect	.byte 0
+kept	.res KEPT*3

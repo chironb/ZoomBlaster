@@ -14,7 +14,12 @@ enum { IEEE_LINE_NDAC = 1, IEEE_LINE_NRFD = 2, IEEE_LINE_ATN = 4, IEEE_LINE_IFC 
 
 typedef struct drive_ieee {
     int device_number, drives, sides;
-    uint16_t rom_magic;            /* interrupt vector at $FFFE; $FF40 is filler, as on the real drives */
+    /* An MSD SD-1 or SD-2 instead: 1541 disks, the bus on the ports of its
+     * 6511Q, the job queue at $4C00. msd_race_percent: how often its DOS
+     * stops talking after a byte (see drivecode/msdbus.inc). */
+    bool msd;
+    unsigned msd_race_percent;
+    uint64_t msd_decode_us, msd_irq_at_us;    uint16_t rom_magic;            /* interrupt vector at $FFFE; $FF40 is filler, as on the real drives */
     uint32_t dos_checksums[2], controller_checksum;   /* of the ROMs it pretends to have */
     size_t controller_rom_size;
     uint8_t memory[65536], controller_rom[2048], controller_page_0[512];

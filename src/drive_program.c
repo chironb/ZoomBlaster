@@ -378,6 +378,63 @@ static int msd_test(zb_drive *drive)
     return wrong ? EXIT_FAILED : EXIT_PERFECT;
 }
 
+/* The same for an MSD on IEEE-488: its own handshake, both ways. The drive
+ * takes 256 bytes, then sends part of its ROM and the 256 bytes back; then
+ * the ROM is read again the DOS's way to check it. The ZoomFloppy keeps back
+ * the last byte of a write until the next, so one more byte goes. */
+static int msd_ieee_test(zb_drive *drive)
+{
+    enum { AT = 0x4800, PAGES = 16, LENGTH = PAGES * 256 };
+    zb_adapter *adapter = drive->adapter;
+    zb_transport *transport = adapter->transport;
+    static uint8_t got[LENGTH], rom[LENGTH];
+    uint8_t program[sizeof drivecode_msdieeetest], mine[257];
+    uint8_t start[5] = { 'M', '-', 'E', AT & 0xff, AT >> 8 };
+    uint64_t began;
+    int answer, status, fast_ms, dos_ms, wrong;
+    zb_result result;
+    memcpy(program, drivecode_msdieeetest, sizeof program);
+    program[3] = PAGES;
+    for (int i = 0; i < 257; i++) mine[i] = (uint8_t)((i * 73 + 5) ^ 0x5a);
+    printf("Sending the test program, which takes 256 bytes, then sends %d bytes of the ROM from C000 and the 256 back\n", LENGTH);
+    result = zb_drive_write_memory(drive, AT, program, (int)sizeof program);
+    if (result == ZB_OK) result = zb_drive_command(drive, start, 5);
+    if (result != ZB_OK) return stopped(drive, result);
+    /* The program pulls NDAC once it listens; until then the ZoomFloppy
+     * would find nobody there. */
+    for (began = transport->now_ms(transport); ; transport->sleep_ms(transport, 2)) {
+        int lines = zb_bus_poll(adapter);
+        if (lines < 0) return stopped(drive, (zb_result)lines);
+        if (lines & 0x01) break;
+        if (transport->now_ms(transport) - began > ZB_PATIENCE_SHORT_MS) { puts("The program did not start listening."); adapter->needs_recovery = true; return stopped(drive, ZB_DRIVE_SILENT); }
+    }
+    answer = zb_bus_write(adapter, false, false, mine, 257, ZB_PATIENCE_SHORT_MS);
+    printf("Sent %d bytes\n", answer < 0 ? 0 : answer > 256 ? 256 : answer);
+    if (answer != 257) { adapter->needs_recovery = true; return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    began = transport->now_ms(transport);
+    answer = zb_bus_read(adapter, got, LENGTH, ZB_PATIENCE_SHORT_MS);
+    fast_ms = (int)(transport->now_ms(transport) - began);
+    printf("Received %d bytes in %d ms\n", answer < 0 ? 0 : answer, fast_ms);
+    if (answer != LENGTH) { adapter->needs_recovery = true; return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    answer = zb_bus_read(adapter, rom, 256, ZB_PATIENCE_SHORT_MS);
+    if (answer != 256) { adapter->needs_recovery = true; printf("Stopped after %d bytes\n", answer < 0 ? 0 : answer); return stopped(drive, answer < 0 ? (zb_result)answer : ZB_DRIVE_SILENT); }
+    wrong = compare("To the drive and back", rom, mine, 256);
+    status = zb_drive_status(drive, ZB_PATIENCE_SHORT_MS);
+    if (status < 0) { puts("The drive did not answer afterwards."); return stopped(drive, (zb_result)status); }
+    printf("Afterwards the drive says: %s\n", drive->status_text);
+    puts("Reading the same ROM bytes the DOS's way, to check them");
+    began = transport->now_ms(transport);
+    result = zb_drive_read_memory(drive, 0xc000, rom, LENGTH);
+    dos_ms = (int)(transport->now_ms(transport) - began);
+    if (result != ZB_OK) return stopped(drive, result);
+    wrong += compare("The ROM bytes", got, rom, LENGTH);
+    if (wrong) { puts("\nThe test FAILED."); return EXIT_FAILED; }
+    printf("\nWithout the DOS: %d bytes per second (%.1f ms for 256 bytes)\n", fast_ms ? LENGTH * 1000 / fast_ms : 0, fast_ms * 256.0 / LENGTH);
+    printf("The DOS's way:   %d bytes per second (%.1f ms for 256 bytes)\n", dos_ms ? LENGTH * 1000 / dos_ms : 0, dos_ms * 256.0 / LENGTH);
+    puts("The test passed.");
+    return EXIT_PERFECT;
+}
+
 /* How fast can an IEEE-488 drive send, when its own processor talks without
  * the DOS? Sends part of its ROM that way, then reads the same part the
  * DOS's way to check it and to compare the speeds. */
@@ -397,7 +454,9 @@ static int ieee_test(zb_drive *drive)
     case ZB_FAMILY_2040: from = 0xe000; break;
     case ZB_FAMILY_4040: from = strstr(drive->model, "2.7") ? 0xc000 : 0xd000; break;
     case ZB_FAMILY_8050: case ZB_FAMILY_8250: from = 0xc000; break;
-    default: fputs("This test is only for the 2040, 3040, 4040, 8050, 8250 and SFD-1001.\n", stderr); return EXIT_USAGE;
+    default:
+        if (drive->is_msd && adapter->is_ieee488) return msd_ieee_test(drive);
+        fputs("This test is only for the 2040, 3040, 4040, 8050, 8250 and SFD-1001.\n", stderr); return EXIT_USAGE;
     }
     if (!adapter->is_ieee488) { fputs("This test needs the drive on IEEE-488.\n", stderr); return EXIT_USAGE; }
     memcpy(program, drivecode_ieeetest, sizeof program);

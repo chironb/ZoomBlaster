@@ -114,6 +114,14 @@ int cpu6502_step(cpu6502 *c)
     uint16_t ea = 0, base;
     uint8_t v;
 
+    if (c->rockwell && (op & 7) == 7) {                 /* single bits of the zero page */
+        uint8_t where = fetch(c), bit = (uint8_t)(1 << (op >> 4 & 7));
+        v = !(op & 8) && c->read_latch ? c->read_latch(c->owner, where) : rd(c, where);
+        if (!(op & 8)) { wr(c, where, op & 0x80 ? (uint8_t)(v | bit) : (uint8_t)(v & ~bit)); t = 5; }
+        else { int set = (v & bit) != 0; t = 5 + branch(c, (op & 0x80) ? set : !set); }
+        c->cycles += (unsigned)t;
+        return t;
+    }
     if (!t) {
         fprintf(stderr, "simulated 6502: undocumented opcode %02x at %04x\n", op, (unsigned)(c->program_counter - 1));
         exit(99);

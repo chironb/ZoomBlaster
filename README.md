@@ -45,12 +45,17 @@ The 8050, 8250, SFD-1001 and the early 4040 (the one with DOS 2.0) have an IEEE-
 | 4040 with DOS 2.0 | 1:35 | **0:25** | 5:58 | **1:31** |
 | SFD-1001, both sides | 9:06 | **1:55** | about 34:00 (estimated) | **5:00** |
 | 2031 | 2:37 | **1:11** | about 7:30 (simulated)\* | **2:09** |
+| MSD SD-2 on IEEE-488 | not measured\*\* | **1:03** | not measured\*\* | **1:56** |
 
 \* Measured with a simulated 2031 running its real DOS. The other 2031 times are from a real drive.
+
+\*\* At normal speed the MSD's own DOS keeps stopping on IEEE-488 (see below), so there is no fair time to give.
 
 The 2031 has only one processor, like the 1541 that came after it, and its DOS does the disk work in between, a moment at a time. For the 2031, ZoomBlaster's programs ask for one sector at a time, always the one that will come round next, and send each sector over the bus as fast as the ZoomFloppy takes it.
 
 When writing, the drive's DOS normally reads every sector back straight away, which costs a turn of the disk each time. ZoomBlaster leaves that out and reads the whole disk back at the end instead. Sectors that did not come out right are written again the normal way.
+
+The MSD SD-1 and SD-2 have one processor too, and get programs that work the same way. The MSD's programs also do their own handshake on the bus, which goes around a fault in the MSD's DOS (see below). When writing, they also leave out the drive's own read-back, and the whole disk is checked at the end instead, as with the 2031.
 
 The 8250 uses the same DOS and the same programs as the SFD-1001, but has only been tested with a simulated one. With other IEEE-488 drives, such as the common 4040, ZoomBlaster uses normal speed, and finds the best order for the sectors by itself.
 
@@ -140,7 +145,7 @@ Add `--help` to see all options, for example `.\image --help`. `/?` works too.
 
 **Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031, 4040 (an early one with DOS 2.0), 8050 and SFD-1001 have been tested with real drives. The 8250 has only been tested with a simulated one. The 1540, 1541C, 1570, MSD SD-1, 2040 and 3040 should work, but nobody has tried them yet.
 
-**The MSD on IEEE-488.** The MSD SD-1 and SD-2 also have an IEEE-488 port, but with the ZoomFloppy it does not work reliably yet: the drive often stops in the middle of an answer, and ZoomBlaster has to reset it. Connect an MSD with a serial (IEC) cable instead. ZoomBlaster warns you if it finds one on IEEE-488.
+**The MSD on IEEE-488.** The MSD SD-1 and SD-2 also have an IEEE-488 port. With the ZoomFloppy, the MSD's own DOS now and then stops in the middle of an answer: it checks two handshake lines one after the other, and between the two checks the ZoomFloppy can change them, so the DOS thinks nobody took the byte. ZoomBlaster notices this and asks again, but every stop costs a second or two. Whole disks are read and written by ZoomBlaster's own programs in the drive, which do their own handshake, so those are fast and do not stop: tested with a real MSD SD-2. Files go the same way. For reading, ZoomBlaster's program reads the file's tracks. For writing, ZoomBlaster picks the free sectors the way a 1541's DOS does, writes the file there, and only then writes the BAM (the list of free sectors) and the directory entry. On a real MSD SD-2, a 72-block file was read in 11 seconds, and written in 26 seconds, including reading it back to check it. REL files and disk commands still go through the MSD's own DOS, at its speed. ZoomBlaster reminds you of this when it finds an MSD on IEEE-488.
 
 ## What you need
 

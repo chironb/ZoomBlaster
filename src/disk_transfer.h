@@ -29,6 +29,7 @@ struct zb_disk_transfer {
     zb_transfer_job job;
     int jams_in_a_row;
     bool fast_running, channel_open;
+    bool tracks_streamed, tracks_failed;   /* single sectors by whole tracks (the MSD on IEEE-488) */
     bool fast_now;                       /* single sectors: what is being used */
     int gap_ms;                          /* IEEE-488 drives: time between two sectors to aim for */
     int fast_gap_ms;                     /* the same for fast transfer; 0: one turn later */
@@ -50,6 +51,9 @@ zb_result zb_write_disk(zb_disk_transfer *transfer);
  * zb_end_sectors, which always has to be called. */
 /* If the fast programs for the 1571 fit this drive. Tells the user once if not. */
 bool zb_has_fast_1571(zb_disk_transfer *t);
+/* Whether single sectors come by whole tracks, with ZoomBlaster's own programs
+ * (the MSD on IEEE-488); zb_write_sectors then writes them that way too. */
+bool zb_streams_single_sectors(zb_disk_transfer *transfer);
 zb_result zb_start_sectors(zb_disk_transfer *transfer);
 zb_result zb_need_sector(zb_disk_transfer *transfer, int track, int sector);
 zb_result zb_end_sectors(zb_disk_transfer *transfer, zb_result result);
