@@ -307,7 +307,7 @@ def _(n):
 def _(n):
     for words in (["read"], ["read", "x.txt"], ["read", "--device", "x", "a.d64"], ["read", "--device"], ["frobnicate"], ["read", "a.d64", "b.d64"], ["read", "--frob", "a.d64"], ["read", "--drive", "8", "a.d64"], ["detect", "a"], []):
         r = Run(n, words, drive="none"); check(r, r.code == 2, f"refuse {words}")
-    r = Run(n, ["--help"]); check(r, r.code == 0 and "image read mydisk.d64" in r.text, "help")
+    r = Run(n, ["--help"]); check(r, r.code == 0 and "zbimage read mydisk.d64" in r.text, "help")
 
 # ---- formatting ----
 def saved(n): return os.path.join(folder, "".join(c if c.isalnum() else "_" for c in n) + "_saved.raw")
@@ -326,6 +326,10 @@ def _(n):
     r = Run(n, ["format", "--name", "second", "--quick", "--force"], disk=disk, save=again)
     formatted(r, "SECOND", 664); check(r, 'called "MY DISK" (ID A1)' in r.text and "(ID A1), 664" in r.text, "show the old name, keep the ID")
     r = Run(n, ["read"], "b.d64", disk=again); check(r, r.code == 0 and b"SECOND" in r.image(), "read it again")
+@test("1541 format with no name calls the disk UNTITLED", rom=True)
+def _(n): formatted(Run(n, ["format", "--force"], disk=D64), "UNTITLED", 664)
+@test("relabel needs a name")
+def _(n): refused(Run(n, ["relabel", "--force"], disk=D64), "give the disk a name", 2)
 @test("1541 format a disk with an unreadable directory", rom=True)
 def _(n): formatted(Run(n, ["format", "--name", "REPAIRED", "--force"], disk=D64, errors="18:0:5"), "REPAIRED", 664)
 @test("1541 quick format needs a formatted disk", rom=True)
@@ -362,7 +366,7 @@ def _(n):
         check(r, "ERASES EVERYTHING" in r.text and (r.code == 0 if go else r.code == 4 and "Nothing was erased" in r.text), "obey " + repr(answer))
 @test("format checks what was typed")
 def _(n):
-    for arguments, words in (["--name", "A,B"], "may only have"), (["--name", "12345678901234567"], "up to 16"), (["--name", ""], "is empty"), ([], "give the disk a name"), \
+    for arguments, words in (["--name", "A,B"], "may only have"), (["--name", "12345678901234567"], "up to 16"), (["--name", ""], "is empty"), \
             (["--name", "A", "--id", "123"], "exactly 2"), (["--name", "A", "--id", "1,"], "may only have"), (["--name", "A", "--id", "12", "--quick"], "keeps the disk's old ID"), (["--name", "A", "file.d64"], ""):
         refused(Run(n, ["format", "--force"] + arguments, drive="sfd1001", disk=D82), words, 2)
 
@@ -688,7 +692,7 @@ def _(n):
             (["write", "this name is much too long.prg"], "too long"), (["write", "readme.txt"], "Cannot tell what type"), (["write", "tiny.prg", "notes.seq", "--name", "x"], "one file at a time"),
             (["write", "tiny.prg", "./tiny.prg"], "would both be called"), (["read", "*", "--to", "nowhere"], "no folder"), (["write", "tiny.prg", "--name", "a,b"], "cannot be used")):
         r = File(n, words, disk=prepared("sfd", False), **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")
-    r = File(n, ["--help"]); check(r, r.code == 0 and "file delete" in r.text, "help")
+    r = File(n, ["--help"]); check(r, r.code == 0 and "zbfile delete" in r.text, "help")
 @test("file: names and types")
 def _(n):
     disk = after(n, "sfd"); r = File(n, ["write", "--device", "11", "tiny.prg", "--name", "Hello World!", "--type", "seq"], disk=prepared("sfd", False), save=disk, **SFD); check(r, r.code == 0 and '"HELLO WORLD!" SEQ' in r.text, "obey")
@@ -792,7 +796,7 @@ def _(kind, drive, device, n):
     r = Drive(n, ["set-device", *device, "13"], disk=prepared(kind, True), **drive); check(r, r.code == 0 and "device 13 now" in r.text, "move")
 @both_drives("jam")
 def _(kind, drive, device, n):
-    r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 3300, **drive); check(r, r.code == 3 and "Stopped" in r.text and "drive-info.log" in r.text, "stop, do not hang")
+    r = Drive(n, ["info", *device], disk=prepared(kind, True), freeze_ms=2350 if kind == "1541" else 3300, **drive); check(r, r.code == 3 and "Stopped" in r.text and "zbdrive-info.log" in r.text, "stop, do not hang")
 @test("drive SFD: jam while finding out which drive it is")
 def _(n): r = Drive(n, ["info"], drive="sfd1001", freeze_ms=2100); check(r, r.code == 0 and "Resetting it" in r.text and "Device 8: SFD-1001" in r.text, "recover")
 @test("drive 1541: validate finds a lost block", rom=True)
@@ -812,13 +816,13 @@ def _(n):
 def _(n): r = Drive(n, ["reset"], **SFD); check(r, r.code == 0 and "The log is in" not in r.text, "quiet when all is well")
 @test("drive: command line")
 def _(n):
-    for words, text in (([], "ZoomBlaster drive"), (["explode"], "Unknown command"), (["command"], "which DOS command"), (["command", "$"], "file list"), (["command", "M-R{zz}"], "does not know"), (["command", "N0:X,Y"], "needs your permission"), (["command", "I0" + "X" * 60], "too long"),
+    for words, text in (([], "ZoomBlaster zbdrive"), (["explode"], "Unknown command"), (["command"], "which DOS command"), (["command", "$"], "zbfile list"), (["command", "M-R{zz}"], "does not know"), (["command", "N0:X,Y"], "needs your permission"), (["command", "I0" + "X" * 60], "too long"),
             (["set-device"], "new device number"), (["set-device", "99"], "new device number"), (["read-memory", "x"], "which part"), (["read-memory", "--from", "FFFF", "--length", "2", "x"], "ends at FFFF"), (["read-memory", "--from", "G", "x"], "wrong value"), (["status", "x"], "Not understood")):
         r = Drive(n, words, **SFD); check(r, r.code == 2 and text in r.text, f"{words}: say {text}")
 
 
 # ---- opencbm.dll for VICE ----
-vice_program = file_program.replace("file-simulated", "vice-simulated")
+vice_program = os.path.join(os.path.dirname(program), os.path.basename(program).replace("zbimage", "vice"))
 class ViceRun(Run):
     def __init__(self, n, arguments, kind, **settings):
         self.out = tempfile.mkdtemp(dir=folder); drive = SFD if kind == "sfd" else {}

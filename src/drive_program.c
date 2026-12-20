@@ -1,4 +1,4 @@
-/* ZoomBlaster "drive": looking after the drives themselves.
+/* ZoomBlaster "zbdrive": looking after the drives themselves.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "common.h"
 #include "drivecode_1541.h"
@@ -20,21 +20,21 @@ typedef struct options {
 } options;
 
 static const char help[] =
-"ZoomBlaster drive " ZOOMBLASTER_VERSION " - looks after Commodore disk drives,\n"
+"ZoomBlaster zbdrive " ZOOMBLASTER_VERSION " - looks after Commodore disk drives,\n"
 "with a ZoomFloppy\n"
 "\n"
-"  drive detect                          Show the drives that are connected\n"
-"  drive reset                           Free a stuck ZoomFloppy and reset the drives\n"
-"  drive status                          Show what the drive last reported, and what\n"
-"                                        that means\n"
-"  drive info                            Show what the drive and the disk in it are\n"
-"  drive command \"I0\"                    Send a DOS command and show the answer\n"
-"  drive validate                        Clean up the disk's map of free blocks\n"
-"  drive set-device 9                    Give the drive another device number, until\n"
-"                                        it is reset or switched off\n"
-"  drive read-memory --from C000 --length 4000 rom.bin\n"
-"                                        Save a part of the drive's memory to a file.\n"
-"                                        The numbers are hexadecimal\n"
+"  zbdrive detect                        Show the drives that are connected\n"
+"  zbdrive reset                         Free a stuck ZoomFloppy and reset the drives\n"
+"  zbdrive status                        Show what the drive last reported, and what\n"
+"                                      that means\n"
+"  zbdrive info                          Show what the drive and the disk in it are\n"
+"  zbdrive command \"I0\"                  Send a DOS command and show the answer\n"
+"  zbdrive validate                      Clean up the disk's map of free blocks\n"
+"  zbdrive set-device 9                  Give the drive another device number, until\n"
+"                                      it is reset or switched off\n"
+"  zbdrive read-memory --from C000 --length 4000 rom.bin\n"
+"                                      Save a part of the drive's memory to a file.\n"
+"                                      The numbers are hexadecimal\n"
 "\n"
 "Options:\n"
 "  --device N       Device number of the drive, usually 8 to 11. You can leave it\n"
@@ -516,7 +516,7 @@ int main(int count, char **words)
     const char *verb;
     bool known = false;
     int exit_code;
-    o.common.program = "drive"; o.from = o.length = -1;
+    o.common.program = "zbdrive"; o.from = o.length = -1;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
     verb = o.common.verb;
@@ -524,7 +524,7 @@ int main(int count, char **words)
     if (!known) return zb_usage_error(&o.common, "Unknown command", verb);
     if (!strcmp(verb, "command")) {
         if (!o.text) return zb_usage_error(&o.common, "Please say which DOS command, for example \"I0\"", NULL);
-        if (o.text[0] == '$') return zb_usage_error(&o.common, "To see what is on a disk, use: file list", NULL);
+        if (o.text[0] == '$') return zb_usage_error(&o.common, "To see what is on a disk, use: zbfile list", NULL);
         if (!prepare_command(o.text, &o)) return zb_usage_error(&o.common, "That DOS command is too long, or has a character that the drive does not know", o.text);
     } else if (!strcmp(verb, "set-device")) {
         if (!o.text || !zb_parse_number(o.text, 4, 30, &o.new_device)) return zb_usage_error(&o.common, "Please give the new device number, from 4 to 30", NULL);
@@ -536,6 +536,6 @@ int main(int count, char **words)
     } else if (o.text) return zb_usage_error(&o.common, "Not understood", o.text);
     if (((!strcmp(verb, "command") && changes_disk(&o)) || !strcmp(verb, "validate")) && !o.common.force && !zb_system_can_ask())
         return zb_usage_error(&o.common, "Changing a disk needs your permission, and nobody is here to give it. Add --force to do it without asking", NULL);
-    snprintf(log_name, sizeof log_name, "drive-%s.log", verb);
+    snprintf(log_name, sizeof log_name, "zbdrive-%s.log", verb);
     return zb_run(&o.common, do_work, &o, log_name);
 }

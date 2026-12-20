@@ -10,9 +10,9 @@ add_compile_definitions(ZOOMBLASTER_VERSION="${PROJECT_VERSION}")
 
 set(ZOOMBLASTER_SOURCES src/log.c src/adapter.c src/drive.c src/drive_model.c src/disk_format.c src/disk_transfer.c src/disk_formatter.c src/bus_test.c src/directory.c src/file_writer.c src/relative.c src/system.c src/common.c)
 
-set(image_SOURCE src/image.c)
-set(file_SOURCE src/file.c)
-set(drive_SOURCE src/drive_program.c)
+set(zbimage_SOURCE src/image.c)
+set(zbfile_SOURCE src/file.c)
+set(zbdrive_SOURCE src/drive_program.c)
 
 # ---- The programs ----
 # Set LIBUSB_ROOT to a folder holding include/libusb-1.0 and lib/libusb-1.0.a to
@@ -23,7 +23,7 @@ if(BUILD_PROGRAM)
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
     endif()
-    foreach(program image file drive)
+    foreach(program zbimage zbfile zbdrive)
         add_executable(${program} ${ZOOMBLASTER_SOURCES} ${${program}_SOURCE} src/transport_libusb.c)
         if(LIBUSB_ROOT)
             target_include_directories(${program} PRIVATE "${LIBUSB_ROOT}/include/libusb-1.0")
@@ -62,7 +62,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         __XUM1541_GIT_REVISION__="05c04338" main=firmware_main)
     target_compile_options(firmware PRIVATE -w)
 
-    foreach(program image file drive)
+    foreach(program zbimage zbfile zbdrive)
         add_executable(${program}-simulated ${ZOOMBLASTER_SOURCES} ${${program}_SOURCE}
             tests/simulator/simulator.c tests/simulator/cpu6502.c tests/simulator/drive1541.c tests/simulator/drive1581.c tests/simulator/drive_ieee.c)
         target_include_directories(${program}-simulated PRIVATE src tests/firmware/stubs)
@@ -78,6 +78,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME simulated-drives COMMAND Python3::Interpreter
-            ${CMAKE_SOURCE_DIR}/tests/run_tests.py $<TARGET_FILE:image-simulated>)
+            ${CMAKE_SOURCE_DIR}/tests/run_tests.py $<TARGET_FILE:zbimage-simulated>)
     endif()
 endif()

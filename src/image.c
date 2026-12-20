@@ -1,4 +1,4 @@
-/* ZoomBlaster "image": whole disks to and from image files.
+/* ZoomBlaster "zbimage": whole disks to and from image files.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "bus_test.h"
 #include "common.h"
@@ -22,18 +22,18 @@ typedef struct options {
 } options;
 
 static const char help[] =
-"ZoomBlaster image " ZOOMBLASTER_VERSION " - Commodore disks to and from image files,\n"
+"ZoomBlaster zbimage " ZOOMBLASTER_VERSION " - Commodore disks to and from image files,\n"
 "with a ZoomFloppy\n"
 "\n"
-"  image detect                          Show the drives that are connected\n"
-"  image read mydisk.d64                 Read a whole disk into an image file\n"
-"  image write mydisk.d64                Write an image file to a disk and check it.\n"
-"                                        ERASES EVERYTHING on the disk\n"
-"  image format --name \"MY DISK\"         Format a disk. ERASES EVERYTHING on it\n"
-"  image relabel --name \"NEW NAME\"       Give a disk another name. Keeps its files\n"
-"  image bus-test                        Test the connection to a drive. Does not\n"
-"                                        touch the disk\n"
-"  image reset                           Free a stuck ZoomFloppy and reset the drives\n"
+"  zbimage detect                        Show the drives that are connected\n"
+"  zbimage read mydisk.d64               Read a whole disk into an image file\n"
+"  zbimage write mydisk.d64              Write an image file to a disk and check it.\n"
+"                                      ERASES EVERYTHING on the disk\n"
+"  zbimage format --name \"MY DISK\"       Format a disk. ERASES EVERYTHING on it\n"
+"  zbimage relabel --name \"NEW NAME\"     Give a disk another name. Keeps its files\n"
+"  zbimage bus-test                      Test the connection to a drive. Does not\n"
+"                                      touch the disk\n"
+"  zbimage reset                         Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
 "The end of the file name picks the kind of disk:\n"
 "  .d64  1541, 1541-II, 1571 (one side), 2031, 4040\n"
@@ -62,7 +62,8 @@ static const char help[] =
 "  --force          Do not ask before erasing\n"
 "\n"
 "Options for format and relabel:\n"
-"  --name NAME      Name of the disk, up to 16 characters\n"
+"  --name NAME      Name of the disk, up to 16 characters. A format with no\n"
+"                   name calls the disk UNTITLED\n"
 "\n"
 "Options for format:\n"
 "  --id XX          Its ID, 2 characters. If you leave it out, one is made up\n"
@@ -298,7 +299,7 @@ done:
 }
 
 /* ---- reading ---- */
-typedef struct display { char row[64]; int track; bool live; int bad; } display;
+typedef struct display { char row[64], label[64]; int track; bool live; int bad; } display;
 static display screen;
 
 /* IEEE-488 drives are read and written at their own pace, which ZoomBlaster
@@ -310,18 +311,31 @@ static void explain_tuning(const zb_adapter *adapter, bool tuned)
     if (adapter->is_ieee488 && tuned) puts("ZoomBlaster finds the best pace for this drive on the first few tracks, so those go a little slower.");
 }
 
-static void finish_row(void) { if (screen.track) { if (screen.live) printf("\rTrack %3d  %s", screen.track, screen.row); else printf("Track %3d  %s", screen.track, screen.row); putchar('\n'); fflush(stdout); } screen.track = 0; }
+static void finish_row(void) { if (screen.track) { printf("%s%s  %s\n", screen.live ? "\r" : "", screen.label, screen.row); fflush(stdout); } screen.track = 0; }
+
+/* "Track   5 / 35", or on a two-sided disk "Side 2/2 - Track  80 / 154". */
+static void make_label(const zb_disk_format *format, int track)
+{
+    int sides = format->tracks / format->tracks_per_side;
+    if (sides > 1)
+        snprintf(screen.label, sizeof screen.label, "Side %d/%d - Track %3d / %d", (track - 1) / format->tracks_per_side + 1, sides, track, format->tracks);
+    else
+        snprintf(screen.label, sizeof screen.label, "Track %3d / %d", track, format->tracks);
+}
 
 static void show_sector(zb_disk_transfer *reader, int track, int sector, int code)
 {
     if (track != screen.track) {
         int sectors = zb_format_sectors(reader->format, track);
         finish_row();
+        /* A blank line where the second side starts */
+        if (track > 1 && reader->format->tracks > reader->format->tracks_per_side && (track - 1) % reader->format->tracks_per_side == 0) putchar('\n');
         screen.track = track;
+        make_label(reader->format, track);
         memset(screen.row, ' ', (size_t)sectors); screen.row[sectors] = 0;
     }
     screen.row[sector] = code == ZB_SECTOR_OK ? '.' : 'X';
-    if (screen.live) { printf("\rTrack %3d  %s", track, screen.row); fflush(stdout); }
+    if (screen.live) { printf("\r%s  %s", screen.label, screen.row); fflush(stdout); }
 }
 
 static void show_notice(zb_disk_transfer *reader, const char *text)
@@ -543,7 +557,7 @@ int main(int count, char **words)
     options o = { 0 };
     char log_name[1100] = "";
     int exit_code;
-    o.common.program = "image"; o.retries = 2;
+    o.common.program = "zbimage"; o.retries = 2;
     exit_code = parse(count, words, &o);
     if (exit_code >= 0) return exit_code;
     if (strcmp(o.common.verb, "read") && strcmp(o.common.verb, "write") && strcmp(o.common.verb, "detect") && strcmp(o.common.verb, "reset") && strcmp(o.common.verb, "format") && strcmp(o.common.verb, "relabel") && strcmp(o.common.verb, "bus-test")) return zb_usage_error(&o.common, "Unknown command", o.common.verb);
@@ -559,6 +573,7 @@ int main(int count, char **words)
     if (!strcmp(o.common.verb, "format") || !strcmp(o.common.verb, "relabel")) {
         char checked[17];
         const char *problem;
+        if (!o.name && !strcmp(o.common.verb, "format")) o.name = "UNTITLED";     /* like a new disk on a modern computer */
         if (!o.name) return zb_usage_error(&o.common, "Please give the disk a name, for example --name \"MY DISK\"", NULL);
         if ((problem = zb_prepare_disk_text(o.name, checked, 17)) != NULL) { fprintf(stderr, "The disk name %s%s.\n", problem, strstr(problem, "long") ? ". It can have up to 16 characters" : ""); return EXIT_USAGE; }
         if (o.quick && o.id) return zb_usage_error(&o.common, "A quick format keeps the disk's old ID. Leave out --id, or leave out --quick", NULL);
@@ -569,7 +584,7 @@ int main(int count, char **words)
         return zb_usage_error(&o.common, "Erasing a disk needs your permission, and nobody is here to give it. Add --force to erase without asking", NULL);
 
     if (o.filename) snprintf(log_name, sizeof log_name, !strcmp(o.common.verb, "write") ? "%s.write.log" : "%s.log", o.filename);
-    else if (!strcmp(o.common.verb, "relabel")) snprintf(log_name, sizeof log_name, "image-relabel.log");
-    else if (!strcmp(o.common.verb, "format")) snprintf(log_name, sizeof log_name, "image-format.log");
+    else if (!strcmp(o.common.verb, "relabel")) snprintf(log_name, sizeof log_name, "zbimage-relabel.log");
+    else if (!strcmp(o.common.verb, "format")) snprintf(log_name, sizeof log_name, "zbimage-format.log");
     return zb_run(&o.common, do_work, &o, log_name[0] ? log_name : NULL);
 }

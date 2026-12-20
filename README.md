@@ -4,13 +4,15 @@ ZoomBlaster copies whole Commodore disks and single files between your disk driv
 
 A ZoomFloppy is a small box. One side plugs into your PC's USB port. The other side plugs into a Commodore disk drive.
 
-It has three programs:
+You can buy a ZoomFloppy from [Go4Retro](https://store.go4retro.com/zoomfloppy/). To learn more about it, see its project page, [go4retro/ZoomFloppy](https://github.com/go4retro/ZoomFloppy).
 
-- `image` copies **whole disks**.
-- `file` copies **single files**.
-- `drive` looks after the **drive itself**.
+ZoomBlaster has three programs:
 
-`image` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
+- `zbimage` copies **whole disks**.
+- `zbfile` copies **single files**.
+- `zbdrive` looks after the **drive itself**.
+
+`zbimage` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
 > **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested with simulated drives and with real ones, but not yet by many people. Keep your usual tools, and check important copies.
 
@@ -106,42 +108,42 @@ OpenCBM can do things that ZoomBlaster cannot. It supports other adapters and pa
 
 Put `.\` in front of each command. If one drive is connected, ZoomBlaster finds it by itself. If there are more, it shows them and asks you to choose one: add `--device 9` and so on to the command. It never guesses, because that could erase the wrong disk.
 
-Add `--help` to see all options, for example `.\image --help`. `/?` works too.
+Add `--help` to see all options, for example `.\zbimage --help`. `/?` works too.
 
-**`image`: whole disks**
-
-| Command | What it does | Good to know |
-|---|---|---|
-| `image detect` | Shows the drives that are connected, and exactly what they are | Needs no disk |
-| `image read mydisk.d64` | Copies a disk to an image file | `.d64`, `.d71`, `.d81`, `.d80`, `.d82` and `.d67` |
-| `image write mydisk.d64` | Copies an image file to a disk and checks it | Asks first. Formats a blank disk by itself. Up to 35 tracks for `.d64` |
-| `image format --name "MY DISK"` | Formats a disk | Asks first. `--quick` takes seconds |
-| `image relabel --name "NEW NAME"` | Gives a disk another name | Keeps the files |
-| `image bus-test` | Tests the connection | Does not touch the disk |
-| `image reset` | Frees a stuck ZoomFloppy and resets the drives | `--end-stuck` closes hung programs first |
-
-**`file`: single files**
+**`zbimage`: whole disks**
 
 | Command | What it does | Good to know |
 |---|---|---|
-| `file list` | Shows what is on a disk | |
-| `file read "MY GAME"` | Copies files from the disk to your PC | PRG, SEQ, USR and REL. `*` and `?` work |
-| `file write mygame.prg` | Copies files from your PC to the disk and checks them | `.prg`, `.seq`, `.usr`, `.rel`, and `.P00`, `.S00`, `.U00`, `.R00` |
-| `file rename "OLD" "NEW"` | Gives a file another name | |
-| `file delete "MY GAME"` | Deletes files from the disk | Asks first. `*` and `?` work |
-| `file detect`, `file reset` | The same as with `image` | |
+| `zbimage detect` | Shows the drives that are connected, and exactly what they are | Needs no disk |
+| `zbimage read mydisk.d64` | Copies a disk to an image file | `.d64`, `.d71`, `.d81`, `.d80`, `.d82` and `.d67` |
+| `zbimage write mydisk.d64` | Copies an image file to a disk and checks it | Asks first. Formats a blank disk by itself. Up to 35 tracks for `.d64` |
+| `zbimage format --name "MY DISK"` | Formats a disk | Asks first. `--quick` takes seconds |
+| `zbimage relabel --name "NEW NAME"` | Gives a disk another name | Keeps the files |
+| `zbimage bus-test` | Tests the connection | Does not touch the disk |
+| `zbimage reset` | Frees a stuck ZoomFloppy and resets the drives | `--end-stuck` closes hung programs first |
 
-**`drive`: the drive itself**
+**`zbfile`: single files**
 
 | Command | What it does | Good to know |
 |---|---|---|
-| `drive info` | Shows exactly which drive it is, and which disk is in it | |
-| `drive status` | Shows what the drive last reported, and what that means | Try it when the light blinks |
-| `drive command "I0"` | Sends a DOS command and shows the answer | Asks first if it can change the disk |
-| `drive validate` | Makes a new map of the free blocks | Asks first. Not for GEOS disks |
-| `drive set-device 9` | Gives the drive another number | Until it is switched off |
-| `drive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
-| `drive detect`, `drive reset` | The same as with `image` | |
+| `zbfile list` | Shows what is on a disk | |
+| `zbfile read "MY GAME"` | Copies files from the disk to your PC | PRG, SEQ, USR and REL. `*` and `?` work |
+| `zbfile write mygame.prg` | Copies files from your PC to the disk and checks them | `.prg`, `.seq`, `.usr`, `.rel`, and `.P00`, `.S00`, `.U00`, `.R00` |
+| `zbfile rename "OLD" "NEW"` | Gives a file another name | |
+| `zbfile delete "MY GAME"` | Deletes files from the disk | Asks first. `*` and `?` work |
+| `zbfile detect`, `zbfile reset` | The same as with `zbimage` | |
+
+**`zbdrive`: the drive itself**
+
+| Command | What it does | Good to know |
+|---|---|---|
+| `zbdrive info` | Shows exactly which drive it is, and which disk is in it | |
+| `zbdrive status` | Shows what the drive last reported, and what that means | Try it when the light blinks |
+| `zbdrive command "I0"` | Sends a DOS command and shows the answer | Asks first if it can change the disk |
+| `zbdrive validate` | Makes a new map of the free blocks | Asks first. Not for GEOS disks |
+| `zbdrive set-device 9` | Gives the drive another number | Until it is switched off |
+| `zbdrive read-memory --from C000 --length 4000 rom.bin` | Saves part of the drive's memory | |
+| `zbdrive detect`, `zbdrive reset` | The same as with `zbimage` | |
 
 **Which drives?** The 1541, 1541-II, 1571, 1581, MSD SD-2 (both of its drives), 2031, 4040 (an early one with DOS 2.0), 8050 and SFD-1001 have been tested with real drives. The 8250 has only been tested with a simulated one. The 1540, 1541C, 1570, MSD SD-1, 2040 and 3040 should work, but nobody has tried them yet.
 
@@ -160,53 +162,53 @@ Download the zip from the Releases page and extract it. Open a terminal in that 
 
 See which drives are connected:
 
-    .\image detect
+    .\zbimage detect
 
 Read a disk:
 
-    .\image read mydisk.d64
+    .\zbimage read mydisk.d64
 
 Write an image file to a disk. **This erases everything on the disk.** ZoomBlaster shows you the disk's name and asks first:
 
-    .\image write mydisk.d64
+    .\zbimage write mydisk.d64
 
 Format a disk. **This erases everything on it.** ZoomBlaster shows you the disk's name and asks first:
 
-    .\image format --name "MY DISK"
+    .\zbimage format --name "MY DISK"
 
 If the ZoomFloppy is stuck, free it without unplugging anything:
 
-    .\image reset
+    .\zbimage reset
 
 See all the options:
 
-    .\image --help
+    .\zbimage --help
 
 ## Single files
 
 Show what is on a disk:
 
-    .\file list
+    .\zbfile list
 
 Copy a file from the disk to your PC:
 
-    .\file read "MY GAME"
+    .\zbfile read "MY GAME"
 
 Copy all files from the disk into a folder that you made:
 
-    .\file read "*" --to myfolder
+    .\zbfile read "*" --to myfolder
 
 Copy a file from your PC to the disk:
 
-    .\file write mygame.prg
+    .\zbfile write mygame.prg
 
 Give a file on the disk another name. The old name comes first:
 
-    .\file rename "OLD NAME" "NEW NAME"
+    .\zbfile rename "OLD NAME" "NEW NAME"
 
 Delete a file from the disk. ZoomBlaster shows you what it will delete and asks first:
 
-    .\file delete "MY GAME"
+    .\zbfile delete "MY GAME"
 
 In a name, `*` stands for anything and `?` stands for one character.
 
@@ -216,7 +218,7 @@ Good to know:
 - A name on a Commodore disk can have up to 16 characters. Use `--name` to choose another one.
 - After writing, ZoomBlaster reads the file back and compares it with the one on your PC.
 - Files that already exist are never replaced, unless you add `--force`. On a disk, the old file is deleted before the new one is written.
-- GEOS files are special. Copy the whole disk with `image` to keep them complete.
+- GEOS files are special. Copy the whole disk with `zbimage` to keep them complete.
 - Shifted letters and graphics characters in names cannot be kept exactly. ZoomBlaster tells you when that happens.
 
 ### REL files
@@ -225,11 +227,11 @@ A REL file consists of records that all have the same length, like cards in a bo
 
 So ZoomBlaster saves a REL file with the ending `.R00`. Such a file also holds the record length and the exact name. VICE can use it too. To copy it to a disk again:
 
-    .\file write "ADDRESS BOOK.R00"
+    .\zbfile write "ADDRESS BOOK.R00"
 
 If you have a `.rel` file from somewhere else, you need to know the length of its records:
 
-    .\file write --record-length 100 addresses.rel
+    .\zbfile write --record-length 100 addresses.rel
 
 The last block of a REL file is always filled up with empty records. The drive does that too.
 
@@ -237,27 +239,27 @@ The last block of a REL file is always filled up with empty records. The drive d
 
 Show what the drive last reported, and what that means. Try this when its light blinks:
 
-    .\drive status
+    .\zbdrive status
 
 Show exactly which drive it is, and which disk is in it. If your drive has an "unknown version" of a ROM, please report the number that ZoomBlaster shows:
 
-    .\drive info
+    .\zbdrive info
 
 Send the drive a DOS command and see its answer. Commodore's drive manuals list these commands. ZoomBlaster asks first if a command can change the disk:
 
-    .\drive command "I0"
+    .\zbdrive command "I0"
 
 Remove unfinished files and make a new map of the free blocks. **Do not do this with GEOS disks**, or with disks that hold data outside their files. ZoomBlaster asks first:
 
-    .\drive validate
+    .\zbdrive validate
 
 Give a drive another number, so that two drives can work side by side. This lasts until the drive is reset or switched off. Change the first drive before you switch on the second one:
 
-    .\drive set-device 9
+    .\zbdrive set-device 9
 
 Save part of the drive's memory to a file. The numbers are hexadecimal. This saves the ROM of a 1541:
 
-    .\drive read-memory --from C000 --length 4000 rom.bin
+    .\zbdrive read-memory --from C000 --length 4000 rom.bin
 
 ## Using your drives in VICE
 
@@ -281,7 +283,7 @@ If something goes wrong, look at `zoomblaster-vice.log` in your temporary folder
 
 This sends test data to the drive's memory and reads some of it back. It does not touch the disk:
 
-    .\image bus-test
+    .\zbimage bus-test
 
 ## Writing
 
@@ -299,7 +301,7 @@ A new disk needs a full format. A 1541 takes about a minute and a half, an SFD-1
 
 A disk that this kind of drive has formatted before can be emptied in a few seconds:
 
-    .\image format --name "MY DISK" --quick
+    .\zbimage format --name "MY DISK" --quick
 
 A quick format only makes a new, empty directory. It does not check the disk, so use a full format if the disk may be bad.
 
@@ -309,7 +311,7 @@ When the drive is done, ZoomBlaster reads the new directory back to make sure it
 
 This changes the name of the disk itself. Its files stay as they are:
 
-    .\image relabel --name "NEW NAME"
+    .\zbimage relabel --name "NEW NAME"
 
 ## Which file name to use
 
@@ -349,7 +351,7 @@ To make the Windows version on Linux, run `packaging/build-windows.sh`.
 
 The tests run the real ZoomFloppy firmware against simulated drives:
 
-    python3 tests/run_tests.py build/image-simulated --rom my-1541-rom.bin
+    python3 tests/run_tests.py build/zbimage-simulated --rom my-1541-rom.bin
 
 The 1541 tests need the drive's own 16 KB ROM. It belongs to Commodore, so it is not included. Without it, those tests are skipped.
 

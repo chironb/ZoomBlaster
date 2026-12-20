@@ -1,4 +1,4 @@
-/* ZoomBlaster "file": single files to and from a Commodore disk.
+/* ZoomBlaster "zbfile": single files to and from a Commodore disk.
  * SPDX-License-Identifier: GPL-2.0-or-later */
 #include "common.h"
 #include "directory.h"
@@ -23,17 +23,17 @@ typedef struct options {
 } options;
 
 static const char help[] =
-"ZoomBlaster file " ZOOMBLASTER_VERSION " - single files to and from Commodore disks,\n"
+"ZoomBlaster zbfile " ZOOMBLASTER_VERSION " - single files to and from Commodore disks,\n"
 "with a ZoomFloppy\n"
 "\n"
-"  file list                             Show what is on the disk\n"
-"  file read \"MY GAME\"                   Copy a file from the disk to this folder\n"
-"  file read \"*\"                         Copy all files from the disk\n"
-"  file write mygame.prg                 Copy a file to the disk and check it\n"
-"  file delete \"MY GAME\"                 Delete a file from the disk. Asks first\n"
-"  file rename \"OLD NAME\" \"NEW NAME\"     Give a file on the disk another name\n"
-"  file detect                           Show the drives that are connected\n"
-"  file reset                            Free a stuck ZoomFloppy and reset the drives\n"
+"  zbfile list                           Show what is on the disk\n"
+"  zbfile read \"MY GAME\"                 Copy a file from the disk to this folder\n"
+"  zbfile read \"*\"                       Copy all files from the disk\n"
+"  zbfile write mygame.prg               Copy a file to the disk and check it\n"
+"  zbfile delete \"MY GAME\"               Delete a file from the disk. Asks first\n"
+"  zbfile rename \"OLD NAME\" \"NEW NAME\"   Give a file on the disk another name\n"
+"  zbfile detect                         Show the drives that are connected\n"
+"  zbfile reset                          Free a stuck ZoomFloppy and reset the drives\n"
 "\n"
 "You can give several names. In a name, * stands for anything and ? for one\n"
 "character. Capital letters do not matter. Put names in quotes.\n"
@@ -763,7 +763,7 @@ int main(int count, char **words)
     const char *verb;
     int exit_code;
     bool takes_names;
-    o.common.program = "file"; o.retries = 2; o.type = -1;
+    o.common.program = "zbfile"; o.retries = 2; o.type = -1;
     o.names = calloc((size_t)count + 1, sizeof *o.names);
     if (!o.names) return EXIT_FAILED;
     exit_code = parse(count, words, &o);
@@ -785,7 +785,7 @@ int main(int count, char **words)
             exit_code = zb_usage_error(&o.common, "Deleting needs your permission, and nobody is here to give it. Add --force to delete without asking", NULL);
     }
     if (exit_code < 0) {
-        snprintf(log_name, sizeof log_name, "file-%s.log", o.common.verb);
+        snprintf(log_name, sizeof log_name, "zbfile-%s.log", o.common.verb);
         exit_code = zb_run(&o.common, do_work, &o, log_name);
     }
     free(o.names);
