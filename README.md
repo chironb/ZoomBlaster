@@ -14,6 +14,8 @@ ZoomBlaster has three programs:
 
 `zbimage` turns a disk into an **image file**: one file on your PC that holds everything on the disk. Emulators such as [VICE](https://vice-emu.sourceforge.io/) can use image files.
 
+**Lessons learned.** Everything learned about the drives while building ZoomBlaster is written up as its own reference: [Commodore Disk Drives over IEC and IEEE-488](https://github.com/chironb/commodore-drive-reference). It covers how the drives really behave on both buses, how to tell them apart, how the fast programs work, and OpenCBM's known bugs with their fixes. It is meant for anybody who wants to do the same things in their own way, in OpenCBM, in a new adapter, or in a program on a Commodore.
+
 > **This is an early version.** So far it can read, write and format disks, copy and delete single files, and look after the drives. It has been tested with simulated drives and with real ones, but not yet by many people. Keep your usual tools, and check important copies.
 
 ## Fast with all the common serial drives
