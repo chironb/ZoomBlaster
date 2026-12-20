@@ -20,7 +20,7 @@ jobs:
         run: |
           cmake -S . -B build
           cmake --build build
-          python3 tests/run_tests.py build/image-simulated
+          python3 tests/run_tests.py build/zbimage-simulated
       - name: Build the Windows version
         run: |
           packaging/build-windows.sh
