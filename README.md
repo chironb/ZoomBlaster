@@ -357,6 +357,8 @@ The tests run the real ZoomFloppy firmware against simulated drives:
 
 The 1541 tests need the drive's own 16 KB ROM. It belongs to Commodore, so it is not included. Without it, those tests are skipped.
 
+## Machine Tools Disclosure
+
 <table>
 <tr>
 <td width="240" valign="top"><a href="https://github.com/chironb/Machine-Generated-Disclosure-Logos"><img src="https://raw.githubusercontent.com/chironb/Machine-Generated-Disclosure-Logos/main/Machine_Logos_Level4_Machine_Assembled_150DPI.png" width="220" alt="HUMAN CRAFTED logo"></a></td>
