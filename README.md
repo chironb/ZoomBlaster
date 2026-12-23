@@ -357,6 +357,31 @@ The tests run the real ZoomFloppy firmware against simulated drives:
 
 The 1541 tests need the drive's own 16 KB ROM. It belongs to Commodore, so it is not included. Without it, those tests are skipped.
 
+<table>
+<tr>
+<td width="240" valign="top"><a href="https://github.com/chironb/Machine-Generated-Disclosure-Logos"><img src="https://raw.githubusercontent.com/chironb/Machine-Generated-Disclosure-Logos/main/Machine_Logos_Level4_Machine_Assembled_150DPI.png" width="220" alt="HUMAN CRAFTED logo"></a></td>
+<td valign="top">
+
+**MACHINE ASSEMBLED**
+
+Created with skilled human oversight and machine tools in which the majority of the final work is generated.
+
+This project is based on a lot of test programs and research I've been doing on the next version of [ChiCLI](https://github.com/chironb/ChiCLI) as well as [Disk Blaster](https://github.com/chironb/ChironsDiskBlaster) as well as the building of a prototype of an IEC to IEEE-488 adapter by Jochen Adler, and all the research and development I did with Disk Blaster using OpenCBM. 
+
+This was the basis for building an alternative tool for using the ZoomFloppy for which I worked closely with Claude. This involved a development cycle where I tested the code at each step on real hardware which directly informed the next step of development. 
+
+This disclosure covers the process of having AI do the heavy lifting with intimate human involvement. This was not a "vibe-coded" or "slop" project where all of the inputs and decisions were rendered with machine tools. 
+
+Speaking further to this, I choose to create a new project, as I did not want to flood the OpenCBM project with AI generated patches and fixes. Instead, this was intended to be a supplementary project to speed-up my human-coded [Disk Blaster](https://github.com/chironb/ChironsDiskBlaster) application until such time as OpenCBM could close out their open issues and possibly port their high-speed IEC drive code to all the other major Commodore drives. 
+
+I have also have repos of documentation that will hopefully be helpful to the OpenCBM team, or anyone else doing work with Commodore drives, in any future development: A [Commodore Drive Reference](https://github.com/chironb/commodore-drive-reference) and a [JiffyDOS Protocol Reference](https://github.com/chironb/commodore-drive-reference) such that many of the hard-earned lessons I've uncovered in ChiCLI, DiskBlaster, and in this project, can benefit future projects in the Commodore community! 
+
+*[What does this logo mean?](https://github.com/chironb/Machine-Generated-Disclosure-Logos)*
+
+</td>
+</tr>
+</table>
+
 ## License
 
 GPL version 2 or later. See [LICENSE](LICENSE), and [CREDITS.md](CREDITS.md) for the work ZoomBlaster builds on.
